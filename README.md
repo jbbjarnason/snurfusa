@@ -1,2 +1,102 @@
-# snurfusa
-Snurfusa: skeiðklukka fyrir tiltekt heimilisins
+# Snurfusa
+
+Skeiðklukka fyrir tiltekt heimilisins: two people, one stopwatch each, a few
+one-tap "bonus" chores, and graphs of who tidied how much. Icelandic UI,
+phone-first PWA (iPhone: Share → Add to Home Screen).
+
+- **Klukka**: your clock (big) and the other person's (compact). A running clock
+  lives on the server, so it survives closing the page and shows on both phones.
+  Bonus grid: +5 min per tap. Every entry gets a 10 s **Afturkalla** toast
+  (undo of a stop puts the clock back to running from its original start).
+- **Saga**: history by day, filter per person, edit (who, day, start, length)
+  or delete with an in-page confirm.
+- **Tölfræði**: this week / this month comparison, per day (14 days) and per
+  week (12 weeks) grouped bar charts, tap a bar for its numbers, table view.
+
+Days and weeks are bucketed in Atlantic/Reykjavik (UTC, no DST); weeks start
+Monday. An entry counts on the day it started.
+
+## Architecture
+
+Cloudflare Pages + Pages Functions + D1. No build step.
+
+| Path | What |
+|---|---|
+| `public/` | Static PWA (Pages output dir): `index.html`, `app.js`, `style.css`, `sw.js` (app shell only), manifest, icons |
+| `functions/api/[[path]].js` | Pages Function for `/api/*`; binds D1 as `DB` |
+| `src/api.js` | Router + validation, fetch-style `(Request, store) → Response` (web APIs only) |
+| `src/store.js` | All storage behind one module over a one-method SQL adapter `db.all(sql, params)` |
+| `src/stats.js`, `src/time.js` | Day/week/month aggregation (pure) |
+| `src/config.js` | Time zone, bonus chore list (add chores here), chart ranges |
+| `migrations/` | D1 schema (`wrangler d1 migrations`), seeds people 1 "Jón" and 2 "Maki" |
+| `test/` | `node:test` tests against the handler with `node:sqlite` in memory and the real migrations |
+
+Sync between phones: the page polls `/api/state` and `/api/stats` every 5 s
+while visible, and at once when it becomes visible again.
+
+No auth in the app: access is protected by Cloudflare Access in front of it.
+All input is validated server-side; the UI renders names and notes as text only.
+
+## API
+
+JSON in and out. Times are ISO-8601 UTC strings. Errors: `{ "error": "..." }`
+with 400 (validation), 404 (unknown person/entry/path), 409 (stop when not running), 413.
+
+| Method & path | Body | Returns |
+|---|---|---|
+| `GET /api/state` | | `{ people: [{id,name}], running: [{personId,startedAt}], chores: [{id,name,minutes}], serverTime }` |
+| `GET /api/people` | | `[{id,name}]` |
+| `PUT /api/people/:id` | `{ name }` (1–40 chars) | `{id,name}` |
+| `POST /api/sessions/:personId/start` | | `{personId, startedAt, alreadyRunning}` (idempotent: an already running clock is returned as is) |
+| `POST /api/sessions/:personId/stop` | | `201` Entry, or `409` if not running |
+| `DELETE /api/sessions/:personId` | | `{cancelled: bool}`: throw a running clock away without an entry |
+| `GET /api/entries?limit=50&before=<iso>&personId=<id>` | | `[Entry]`, newest first (limit ≤ 200) |
+| `POST /api/entries` | bonus: `{ personId, chore }` | `201` Entry (chore's fixed minutes, now) |
+| `POST /api/entries` | manual: `{ personId, minutes, start?, note?, chore?, kind? }` | `201` Entry (`kind` lets undo re-create a deleted entry) |
+| `GET /api/entries/:id` | | Entry |
+| `PATCH /api/entries/:id` | any of `{ personId, minutes, start, chore, note }` | Entry |
+| `DELETE /api/entries/:id[?resume=1]` | | `{ deleted: Entry, resumed: Session\|null }`; with `resume=1` a stopwatch entry restarts its clock from its original start |
+| `GET /api/stats` | | see below |
+| `GET /healthz` | | `{ok:true}` |
+
+Entry: `{ id, personId, kind: "timer"|"bonus"|"manual", chore, choreName, note, start, end, minutes }`
+(`minutes` to one decimal, `end = start + minutes`; minutes 0–1440, notes ≤ 200 chars).
+
+Stats: `{ today, people, thisWeek: {from, minutes: {1: n, 2: n}}, thisMonth: {month, minutes}, days: [{date, minutes}] (14, oldest first), weeks: [{week (Monday), minutes}] (12, oldest first) }`.
+
+## Run locally
+
+Needs Node ≥ 22.13.
+
+```sh
+npm install
+npm test                       # API + aggregation tests (node:test, node:sqlite)
+npm run db:migrate:local       # wrangler d1 migrations apply snurfusa --local
+npm run dev                    # wrangler pages dev → http://localhost:8788
+```
+
+Local D1 data lives in `.wrangler/` (git-ignored). No Cloudflare login is needed
+for local dev.
+
+## Deploy (Jón does these himself)
+
+1. `npx wrangler login`
+2. Create the database in the EU jurisdiction:
+   `npx wrangler d1 create snurfusa --jurisdiction eu`
+3. Put the printed `database_id` into `wrangler.toml` (replace the zeros) and commit.
+4. Apply the schema: `npm run db:migrate:remote`
+   (`wrangler d1 migrations apply snurfusa --remote`)
+5. Create the Pages project, either
+   - **Git**: Cloudflare dashboard → Workers & Pages → Create → Pages → connect
+     `jbbjarnason/snurfusa`, production branch `master`, no build command,
+     output directory `public`. Then Settings → Bindings → add D1 binding `DB` →
+     `snurfusa` (wrangler.toml also declares it), or
+   - **CLI**: `npm run deploy` (`wrangler pages deploy`; uses `public/` and the
+     D1 binding from `wrangler.toml`).
+6. Custom domain: Pages project → Custom domains → `snurfusa.vikan.app`.
+7. Cloudflare Zero Trust → Access → Applications → Add → Self-hosted:
+   domain `snurfusa.vikan.app`, attach the existing **Fjölskyldan** policy
+   (email one-time code). Also cover the `*.pages.dev` hostname (or turn
+   on Access for preview deployments) so the app is not reachable around Access.
+
+New migrations later: add `migrations/000N_*.sql`, run step 4 again.

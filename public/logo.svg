@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 620 160" role="img" aria-label="Snurfusa">
+<g transform="translate(16 16) scale(0.25)">
+<rect width="512" height="512" rx="116" fill="#0e5a54"/>
+<g transform="translate(-20 -8)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M216 128h56" stroke="#fbf7ee" stroke-width="30"/>
+  <path d="M244 132v34" stroke="#fbf7ee" stroke-width="26"/>
+  <path d="M146 180l-16 -16" stroke="#fbf7ee" stroke-width="28"/>
+  <circle cx="244" cy="286" r="112" stroke="#fbf7ee" stroke-width="36"/>
+  <path d="M244 286L288 241" stroke="#fbf7ee" stroke-width="26"/>
+  <circle cx="244" cy="286" r="20" fill="#fbf7ee"/>
+  <path d="M338 86Q358.8 169.2 442 190Q358.8 210.8 338 294Q317.2 210.8 234 190Q317.2 169.2 338 86Z" fill="#0e5a54"/>
+  <path d="M338 112Q350.48 177.52 416 190Q350.48 202.48 338 268Q325.52 202.48 260 190Q325.52 177.52 338 112Z" fill="#ffc233"/>
+  <path d="M408 270Q412.8 295.2 438 300Q412.8 304.8 408 330Q403.2 304.8 378 300Q403.2 295.2 408 270Z" fill="#ffc233"/>
+</g>
+</g>
+<text x="168" y="107" font-family="ui-rounded, 'SF Pro Rounded', 'Nunito', 'Segoe UI', system-ui, sans-serif" font-size="80" font-weight="800" letter-spacing="-1.5" fill="#0e5a54">Snurfusa</text>
+</svg>
