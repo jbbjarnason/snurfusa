@@ -31,6 +31,7 @@ describe("people and state", () => {
     assert.equal(s.body.chores.length, 6);
     assert.ok(s.body.chores.every((c) => c.minutes === 5));
     assert.deepEqual(s.body.running, []);
+    assert.equal(s.body.stats.today, "2026-12-30"); // stats ride along with state
 
     assert.deepEqual((await call("PUT", "/api/people/2", { name: "  Gunna " })).body, { id: 2, name: "Gunna" });
     // Markup is stored as plain text; the UI never renders it as HTML.
@@ -58,15 +59,40 @@ describe("stopwatch", () => {
     later(27.5);
     const stop = await call("POST", "/api/sessions/1/stop");
     assert.equal(stop.status, 201);
-    assert.equal(stop.body.kind, "timer");
-    assert.equal(stop.body.personId, 1);
-    assert.equal(stop.body.minutes, 30.5);
-    assert.equal(stop.body.start, "2026-12-30T12:00:00.000Z");
-    assert.equal(stop.body.end, "2026-12-30T12:30:30.000Z");
+    assert.equal(stop.body.tooShort, false);
+    const e = stop.body.entry;
+    assert.equal(e.kind, "timer");
+    assert.equal(e.personId, 1);
+    assert.equal(e.minutes, 30.5);
+    assert.equal(e.seconds, 1830);
+    assert.equal(e.start, "2026-12-30T12:00:00.000Z");
+    assert.equal(e.end, "2026-12-30T12:30:30.000Z");
 
     assert.deepEqual((await call("GET", "/api/state")).body.running, []);
     assert.equal((await call("POST", "/api/sessions/1/stop")).status, 409);
     assert.equal((await call("POST", "/api/sessions/7/start")).status, 404);
+  });
+
+  test("a run under one minute is not saved", async () => {
+    await call("POST", "/api/sessions/1/start");
+    later(59 / 60);
+    const r = await call("POST", "/api/sessions/1/stop");
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body, { entry: null, tooShort: true });
+    assert.deepEqual((await call("GET", "/api/state")).body.running, []);
+    assert.deepEqual((await call("GET", "/api/entries")).body, []);
+    // exactly one minute is kept
+    await call("POST", "/api/sessions/1/start");
+    later(1);
+    assert.equal((await call("POST", "/api/sessions/1/stop")).body.entry.minutes, 1);
+  });
+
+  test("two phones stopping at once give exactly one entry", async () => {
+    await call("POST", "/api/sessions/2/start");
+    later(10);
+    const [a, b] = await Promise.all([call("POST", "/api/sessions/2/stop"), call("POST", "/api/sessions/2/stop")]);
+    assert.deepEqual([a.status, b.status].sort(), [201, 409]);
+    assert.equal((await call("GET", "/api/entries")).body.length, 1);
   });
 
   test("cancel throws the running clock away", async () => {
@@ -113,11 +139,35 @@ describe("entries", () => {
 
     await call("POST", "/api/sessions/1/start");
     later(10);
-    const stop = (await call("POST", "/api/sessions/1/stop")).body;
+    const stop = (await call("POST", "/api/sessions/1/stop")).body.entry;
     const undo = await call("DELETE", `/api/entries/${stop.id}?resume=1`);
     assert.deepEqual(undo.body.resumed, { personId: 1, startedAt: "2026-12-30T12:00:00.000Z" });
     assert.equal((await call("GET", "/api/state")).body.running.length, 1);
     assert.deepEqual((await call("GET", "/api/entries")).body, []);
+  });
+
+  test("undo of a stop after the clock was started again keeps the time", async () => {
+    await call("POST", "/api/sessions/1/start"); // 12:00
+    later(10);
+    const stop = (await call("POST", "/api/sessions/1/stop")).body.entry; // 12:00-12:10
+    later(2);
+    await call("POST", "/api/sessions/1/start"); // 12:12, started again
+    later(1);
+    const undo = await call("DELETE", `/api/entries/${stop.id}?resume=1`);
+    assert.equal(undo.status, 200);
+    // The running clock is moved back to the original start: nothing is lost.
+    assert.deepEqual(undo.body.resumed, { personId: 1, startedAt: "2026-12-30T12:00:00.000Z" });
+    assert.deepEqual((await call("GET", "/api/state")).body.running, [{ personId: 1, startedAt: "2026-12-30T12:00:00.000Z" }]);
+    assert.deepEqual((await call("GET", "/api/entries")).body, []);
+  });
+
+  test("undo of a delete re-creates the entry with its exact seconds", async () => {
+    // A forgotten clock: 30 hours, longer than the 1440 min allowed for typed minutes.
+    const back = await call("POST", "/api/entries", { personId: 1, seconds: 30 * 3600 + 7, start: "2026-12-28T08:00:00Z", kind: "timer" });
+    assert.equal(back.status, 201);
+    assert.equal(back.body.seconds, 108007);
+    assert.equal((await call("POST", "/api/entries", { personId: 1, seconds: 1.5 })).status, 400);
+    assert.equal((await call("POST", "/api/entries", { personId: 1, minutes: 1441 })).status, 400);
   });
 
   test("edit minutes, start, person, chore and note", async () => {
@@ -186,7 +236,9 @@ describe("aggregation (Atlantic/Reykjavik, weeks start Monday)", () => {
 });
 
 test("health and unknown paths", async () => {
-  assert.equal((await call("GET", "/healthz")).status, 200);
+  assert.deepEqual((await call("GET", "/api/healthz")).body, { ok: true });
+  assert.equal((await call("GET", "/api")).status, 404);
+  assert.equal((await call("GET", "/api/")).status, 404);
   assert.equal((await call("GET", "/api/nope")).status, 404);
-  assert.equal(await handle(new Request("http://test/index.html"), store), null);
+  assert.equal((await handle(new Request("http://test/index.html"), store)).status, 404);
 });

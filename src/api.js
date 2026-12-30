@@ -1,10 +1,11 @@
 // JSON API as a fetch-style handler: (Request, store) -> Response | null.
 // Uses only web-standard APIs, so the same code can run in a Cloudflare Worker.
-// Returns null for paths it does not own (static files are served elsewhere).
+// Only /api/* reaches it on Pages; anything it does not know is a JSON 404.
 import { CHORES } from "./config.js";
 
 const MAX_BODY = 10_000;
 const MAX_MINUTES = 24 * 60;
+const MAX_SECONDS = 7 * 24 * 3600; // only for re-creating a deleted entry exactly
 const choreIds = new Set(CHORES.map((c) => c.id));
 
 class HttpError extends Error {
@@ -49,6 +50,10 @@ const minutesVal = (v) => {
   if (!Number.isFinite(n) || n < 0 || n > MAX_MINUTES) throw bad(`minutes must be a number 0..${MAX_MINUTES}`);
   return n;
 };
+const secondsVal = (v) => {
+  if (!Number.isInteger(v) || v < 0 || v > MAX_SECONDS) throw bad(`seconds must be an integer 0..${MAX_SECONDS}`);
+  return v;
+};
 const instant = (v, field) => {
   const t = typeof v === "string" ? Date.parse(v) : NaN;
   if (!Number.isFinite(t) || t < Date.parse("2020-01-01") || t > Date.now() + 366 * 864e5) throw bad(`${field} must be an ISO date-time`);
@@ -75,10 +80,12 @@ async function route(request, store, url) {
   const method = request.method;
   const p = url.pathname.replace(/\/+$/, "").split("/").slice(2); // drop "", "api"
 
-  // GET /api/state — everything the clock screen needs, polled every few seconds.
+  if (method === "GET" && p[0] === "healthz" && p.length === 1) return json(200, { ok: true });
+
+  // GET /api/state: everything the app shows, polled every few seconds (one request).
   if (method === "GET" && p[0] === "state" && p.length === 1) {
-    const [people, running] = await Promise.all([store.listPeople(), store.listSessions()]);
-    return json(200, { people, running, chores: CHORES, serverTime: new Date().toISOString() });
+    const [people, running, stats] = await Promise.all([store.listPeople(), store.listSessions(), store.stats()]);
+    return json(200, { people, running, chores: CHORES, stats, serverTime: new Date().toISOString() });
   }
 
   if (p[0] === "people" && p.length === 1 && method === "GET") return json(200, await store.listPeople());
@@ -94,8 +101,9 @@ async function route(request, store, url) {
     const id = await person(store, p[1]);
     if (method === "POST" && p[2] === "start" && p.length === 3) return json(200, await store.startSession(id));
     if (method === "POST" && p[2] === "stop" && p.length === 3) {
-      const entry = await store.stopSession(id);
-      return entry ? json(201, entry) : json(409, { error: "clock is not running" });
+      const r = await store.stopSession(id);
+      if (!r) return json(409, { error: "clock is not running" });
+      return json(r.entry ? 201 : 200, r); // { entry, tooShort }
     }
     if (method === "DELETE" && p.length === 2) return json(200, { cancelled: await store.cancelSession(id) });
   }
@@ -111,16 +119,19 @@ async function route(request, store, url) {
       const b = await readJson(request);
       const personId = await person(store, b.personId);
       // Bonus: { personId, chore } — fixed minutes from the chore list.
-      if (b.minutes === undefined) {
+      if (b.minutes === undefined && b.seconds === undefined) {
         if (!choreIds.has(b.chore)) throw bad("unknown chore");
         return json(201, await store.addBonus(personId, b.chore));
       }
-      // Manual: { personId, minutes, start?, note?, chore?, kind? } (kind lets undo re-create a deleted entry as it was)
+      // Manual: { personId, minutes, start?, note?, chore?, kind?, seconds? }
+      // kind + seconds let undo re-create a deleted entry exactly as it was.
+      const seconds = b.seconds === undefined ? undefined : secondsVal(b.seconds);
       return json(
         201,
         await store.addManual({
           personId,
-          minutes: minutesVal(b.minutes),
+          minutes: seconds === undefined ? minutesVal(b.minutes) : undefined,
+          seconds,
           start: b.start === undefined ? undefined : instant(b.start, "start"),
           note: b.note === undefined ? "" : cleanText(b.note, 200, "note"),
           chore: b.chore === undefined ? null : choreVal(b.chore),
@@ -160,8 +171,7 @@ async function route(request, store, url) {
 
 export async function handle(request, store) {
   const url = new URL(request.url);
-  if (url.pathname === "/healthz") return json(200, { ok: true });
-  if (!url.pathname.startsWith("/api/")) return null;
+  if (url.pathname !== "/api" && !url.pathname.startsWith("/api/")) return json(404, { error: "not found" });
   try {
     return await route(request, store, url);
   } catch (e) {

@@ -27,6 +27,9 @@ const S = {
   filter: 0, // Saga: 0 = everyone, else person id
   period: "week", // Tölfræði headline
   sel: { day: null, week: null }, // selected chart slots
+  open: { day: false, week: false }, // "Sýna tölur" open state survives re-renders
+  busy: new Set(), // in-flight actions ("clock:1", "bonus:ryksuga"): repeat taps are ignored
+  sig: "", // last fetched data; render is skipped when nothing changed
 };
 
 // ---------- DOM helpers ----------
@@ -62,6 +65,8 @@ async function api(method, path, body) {
     headers: body ? { "content-type": "application/json" } : {},
     body: body ? JSON.stringify(body) : undefined,
   });
+  // An expired Cloudflare Access session answers with a redirect/HTML login page.
+  if (res.redirected || !(res.headers.get("content-type") || "").includes("json")) throw new ApiError(0, "not the API");
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new ApiError(res.status, data.error || `HTTP ${res.status}`);
   return data;
@@ -137,10 +142,14 @@ function lead(a, b, end = "") {
 
 // ---------- toast ----------
 let toastTimer;
-function toast(text, { label = "Afturkalla", action, ms } = {}) {
+let toastMeta = null; // { undo: true, stopOf: personId } while an undo toast is up
+function toast(text, { label = "Afturkalla", action, ms, soft = false, meta = {} } = {}) {
+  // Info messages ("already stopped") must not knock an undo toast away.
+  if (soft && toastMeta?.undo) return;
   clearTimeout(toastTimer);
+  toastMeta = action ? { undo: true, ...meta } : null;
   const dur = ms ?? (action ? UNDO_MS : 3000);
-  $toast.replaceChildren(
+  const kids = [
     el("span", {}, text),
     action &&
       el("button", {
@@ -150,14 +159,29 @@ function toast(text, { label = "Afturkalla", action, ms } = {}) {
         },
       }, label),
     action && el("i", { style: `animation-duration:${dur}ms` }),
-  );
+  ];
+  $toast.replaceChildren(...kids.filter(Boolean));
   $toast.hidden = false;
   document.body.classList.add("toasting");
   toastTimer = setTimeout(hideToast, dur);
 }
 function hideToast() {
+  toastMeta = null;
   $toast.hidden = true;
   document.body.classList.remove("toasting");
+}
+
+// One action per key at a time; the key stays busy at least minMs (bonus: 600 ms dim).
+async function guarded(key, fn, minMs = 0) {
+  if (S.busy.has(key)) return;
+  S.busy.add(key);
+  render();
+  const t0 = Date.now();
+  try {
+    await fn();
+  } finally {
+    setTimeout(() => (S.busy.delete(key), render()), Math.max(0, minMs - (Date.now() - t0)));
+  }
 }
 
 // Run a write; on failure offer "Reyna aftur". Always refreshes afterwards.
@@ -180,12 +204,15 @@ async function loadState() {
   S.people = s.people;
   S.running = s.running;
   S.chores = s.chores;
+  S.stats = s.stats;
+  return s;
 }
 async function loadEntries(limit = Math.min(200, Math.max(50, S.entries.length))) {
   const q = new URLSearchParams({ limit });
   if (S.filter) q.set("personId", S.filter);
   S.entries = await api("GET", `entries?${q}`);
   S.more = S.entries.length === limit;
+  return S.entries;
 }
 async function loadOlder() {
   const q = new URLSearchParams({ limit: 50, before: S.entries.at(-1).start });
@@ -198,16 +225,31 @@ async function loadOlder() {
 
 const tab = () => ({ "#saga": "saga", "#tolfraedi": "tolfraedi" })[location.hash] || "klukka";
 
-async function refresh() {
+let failedPolls = 0;
+// After a few failed polls while the phone is online, the Access session has
+// most likely expired: reload so Cloudflare can show its login (at most once a minute).
+function reloadForLogin() {
+  const last = Number(sessionStorage.getItem("snurfusa.reloadAt") || 0);
+  if (Date.now() - last < 60_000) return;
+  sessionStorage.setItem("snurfusa.reloadAt", String(Date.now()));
+  location.reload();
+}
+
+async function refresh(force = false) {
   try {
-    const [, stats] = await Promise.all([loadState(), api("GET", "stats"), tab() === "saga" ? loadEntries() : null]);
-    S.stats = stats;
-    S.loaded = true;
+    const [s, entries] = await Promise.all([loadState(), tab() === "saga" ? loadEntries() : null]);
+    failedPolls = 0;
     $banner.hidden = true;
+    S.loaded = true;
     if (!S.me || !S.people.some((p) => p.id === S.me)) pickMe();
+    const sig = JSON.stringify([s.people, s.running, s.chores, s.stats, entries]);
+    if (!force && sig === S.sig) return; // nothing new: timers keep ticking via tick()
+    S.sig = sig;
   } catch (e) {
     console.warn(e);
     $banner.hidden = false;
+    if (++failedPolls >= 3 && navigator.onLine) reloadForLogin();
+    if (!force) return;
   }
   render();
 }
@@ -271,14 +313,19 @@ function viewClock() {
     el(
       "div",
       { class: `bonus ${pc(me)}` },
-      S.chores.map((c) => el("button", { onclick: (ev) => addBonus(c, ev.currentTarget) }, c.name, el("span", { class: "plus" }, `+${c.minutes}`))),
+      S.chores.map((c) =>
+        el("button", { disabled: S.busy.has(`bonus:${c.id}`), onclick: () => guarded(`bonus:${c.id}`, () => addBonus(c), 600) }, c.name, el("span", { class: "plus" }, `+${c.minutes}`)),
+      ),
     ),
     ...weekStrip(),
   ];
 }
 
-const clockButton = (id, running, cls = "") =>
-  running ? el("button", { class: `btn btn-stop ${cls}`, onclick: () => stop(id) }, "Stoppa") : el("button", { class: `btn btn-start ${cls}`, onclick: () => start(id) }, "Byrja");
+function clockButton(id, running) {
+  const busy = S.busy.has(`clock:${id}`);
+  const go = () => guarded(`clock:${id}`, () => (running ? stop(id) : start(id)));
+  return el("button", { class: `btn ${running ? "btn-stop" : "btn-start"}`, disabled: busy, onclick: go }, running ? "Stoppa" : "Byrja");
+}
 
 function bigCard(id, todayBase, today) {
   const r = runOf(id);
@@ -328,30 +375,32 @@ function weekStrip() {
 // ---------- actions ----------
 const start = (id) =>
   write(async () => {
+    // Starting again makes an earlier "undo stop" for this clock meaningless.
+    if (toastMeta?.stopOf === id) hideToast();
     const r = await api("POST", `sessions/${id}/start`);
-    if (r.alreadyRunning) toast("Klukkan er þegar í gangi.");
+    if (r.alreadyRunning) toast("Klukkan er þegar í gangi.", { soft: true });
   });
 
 const stop = (id) =>
   write(async () => {
-    let e;
+    let r;
     try {
-      e = await api("POST", `sessions/${id}/stop`);
+      r = await api("POST", `sessions/${id}/stop`);
     } catch (err) {
-      if (err.status === 409) return toast("Klukkan var þegar stöðvuð.");
+      if (err.status === 409) return toast("Klukkan var þegar stöðvuð.", { soft: true });
       throw err;
     }
+    if (r.tooShort) return toast("Of stutt, ekki skráð");
+    const e = r.entry;
     // Undo deletes the entry and restarts the clock from its original start.
     toast(`Skráð: ${fmtDur(e.minutes)} · ${person(id).name}`, {
+      meta: { stopOf: id },
       action: () => write(async () => (await api("DELETE", `entries/${e.id}?resume=1`), toast("Afturkallað"))),
     });
     if (e.minutes > LONG_CLOCK_MIN) editSheet(e, `Klukkan gekk í ${fmtDur(e.minutes)}. Stemmir það?`);
   });
 
-function addBonus(c, btn) {
-  // Dim for 600 ms so a double tap does not log twice.
-  btn.disabled = true;
-  setTimeout(() => (btn.disabled = false), 600);
+function addBonus(c) {
   const id = S.me || 1;
   return write(async () => {
     const e = await api("POST", "entries", { personId: id, chore: c.id });
@@ -432,14 +481,16 @@ function editSheet(e, hint) {
   drawWho();
 
   const save = () => {
-    const m = Number(mins.value.trim());
-    if (!Number.isInteger(m) || m < 1 || m > 600) return (err.textContent = "Lengd verður að vera 1–600 mín.");
+    const raw = mins.value.trim();
+    const lengthChanged = raw !== String(Math.round(e.minutes));
+    const m = Number(raw);
+    if (lengthChanged && (!Number.isInteger(m) || m < 1 || m > 600)) return (err.textContent = "Lengd verður að vera 1–600 mín.");
     const t = Date.parse(`${date.value}T${time.value}:00Z`);
     if (Number.isNaN(t)) return;
     const startIso = new Date(t).toISOString();
     const patch = {};
     if (who !== e.personId) patch.personId = who;
-    if (m !== Math.round(e.minutes)) patch.minutes = m;
+    if (lengthChanged) patch.minutes = m;
     if (startIso.slice(0, 16) !== e.start.slice(0, 16)) patch.start = startIso;
     closeSheet();
     return write(async () => {
@@ -451,7 +502,7 @@ function editSheet(e, hint) {
     closeSheet();
     return write(async () => {
       await api("DELETE", `entries/${e.id}`);
-      const again = { personId: e.personId, minutes: e.minutes, start: e.start, note: e.note, chore: e.chore, kind: e.kind };
+      const again = { personId: e.personId, seconds: e.seconds, start: e.start, note: e.note, chore: e.chore, kind: e.kind };
       toast("Færslu eytt", { action: () => write(async () => (await api("POST", "entries", again), toast("Afturkallað"))) });
     });
   };
@@ -610,7 +661,7 @@ function chartCard(kind) {
     root,
     el(
       "details",
-      {},
+      { open: S.open[kind], ontoggle: (ev) => (S.open[kind] = ev.currentTarget.open) },
       el("summary", {}, "Sýna tölur"),
       el(
         "table",
@@ -641,15 +692,15 @@ function startPolling() {
   if (document.visibilityState === "visible") poll = setInterval(refresh, POLL_MS);
 }
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") refresh();
+  if (document.visibilityState === "visible") refresh(true);
   startPolling();
 });
 window.addEventListener("hashchange", () => {
   window.scrollTo(0, 0);
   render();
-  refresh();
+  refresh(true);
 });
 render();
 setInterval(tick, 1000);
-refresh().then(startPolling);
+refresh(true).then(startPolling);
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");

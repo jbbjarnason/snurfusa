@@ -1,5 +1,6 @@
-// All storage goes through createStore(db). `db` is a one-method SQL adapter:
-//   db.all(sql, params) -> Promise<rows[]>
+// All storage goes through createStore(db). `db` is a two-method SQL adapter:
+//   db.all(sql, params)            -> Promise<rows[]>
+//   db.batch([[sql, params], ...]) -> Promise<rows[][]>  (atomic: all or nothing)
 // D1 in functions/api/[[path]].js, node:sqlite in test/db-node.js.
 // Schema: migrations/*.sql. Times are UTC ISO strings, durations whole seconds.
 import { CHORES } from "./config.js";
@@ -7,6 +8,9 @@ import { aggregate, statsWindowStart } from "./stats.js";
 
 const choreById = new Map(CHORES.map((c) => [c.id, c]));
 const round1 = (n) => Math.round(n * 10) / 10;
+
+// Stopwatch runs shorter than this are not saved.
+export const MIN_TIMER_SECONDS = 60;
 
 export function entryOut(r) {
   const startMs = Date.parse(r.start);
@@ -20,6 +24,7 @@ export function entryOut(r) {
     start: r.start,
     end: new Date(startMs + r.seconds * 1000).toISOString(),
     minutes: round1(r.seconds / 60),
+    seconds: r.seconds,
   };
 }
 
@@ -56,12 +61,27 @@ export function createStore(db, { now = () => new Date() } = {}) {
       const r = created ?? (await one("SELECT * FROM sessions WHERE person_id = ?", [personId]));
       return { ...sessionOut(r), alreadyRunning: !created };
     },
-    /** Stop the clock and turn it into an entry. null if it was not running. */
+    /**
+     * Stop the clock. Atomic: the entry is made from the session row in the
+     * same batch that deletes it, so two phones stopping at once give one entry.
+     * Returns null if it was not running, else { entry, tooShort } where entry
+     * is null when the run was under MIN_TIMER_SECONDS (nothing is saved).
+     */
     async stopSession(personId) {
-      const s = await one("DELETE FROM sessions WHERE person_id = ? RETURNING *", [personId]);
-      if (!s) return null;
-      const seconds = Math.max(0, Math.round((now().getTime() - Date.parse(s.started_at)) / 1000));
-      return insertEntry({ personId, kind: "timer", start: s.started_at, seconds });
+      const t = iso();
+      const secs = "CAST(ROUND((julianday(?) - julianday(started_at)) * 86400) AS INTEGER)";
+      const [inserted, deleted] = await db.batch([
+        [
+          `INSERT INTO entries (person_id, kind, chore, note, start, seconds, created_at)
+           SELECT person_id, 'timer', NULL, '', started_at, ${secs}, ?
+           FROM sessions WHERE person_id = ? AND ${secs} >= ?
+           RETURNING *`,
+          [t, t, personId, t, MIN_TIMER_SECONDS],
+        ],
+        ["DELETE FROM sessions WHERE person_id = ? RETURNING *", [personId]],
+      ]);
+      if (!deleted.length) return null;
+      return { entry: inserted[0] ? entryOut(inserted[0]) : null, tooShort: !inserted.length };
     },
     /** Throw a running clock away without an entry. */
     async cancelSession(personId) {
@@ -72,9 +92,9 @@ export function createStore(db, { now = () => new Date() } = {}) {
       const c = choreById.get(choreId);
       return insertEntry({ personId, kind: "bonus", chore: c.id, start: iso(), seconds: c.minutes * 60 });
     },
-    /** Explicit entry (manual, or re-creating a deleted one: kind defaults to "manual"). */
-    addManual: ({ personId, minutes, start, note, chore, kind }) =>
-      insertEntry({ personId, kind: kind ?? "manual", chore: chore ?? null, note: note ?? "", start: start ?? iso(), seconds: Math.round(minutes * 60) }),
+    /** Explicit entry (manual, or re-creating a deleted one). Give minutes or exact seconds. */
+    addManual: ({ personId, minutes, seconds, start, note, chore, kind }) =>
+      insertEntry({ personId, kind: kind ?? "manual", chore: chore ?? null, note: note ?? "", start: start ?? iso(), seconds: seconds ?? Math.round(minutes * 60) }),
 
     async listEntries({ limit = 50, before, personId } = {}) {
       const where = [];
@@ -103,21 +123,28 @@ export function createStore(db, { now = () => new Date() } = {}) {
     },
     /**
      * Delete an entry. With resume, a stopwatch entry puts its clock back to
-     * running from the original start (undo of "Stop"), unless that person's
-     * clock was started again meanwhile.
+     * running from the entry's start (undo of "Stop"), in the same atomic
+     * batch. If that person's clock was started again meanwhile, the running
+     * clock is moved back to the entry's start, so no time is lost.
      */
     async deleteEntry(id, { resume = false } = {}) {
-      const r = await one("DELETE FROM entries WHERE id = ? RETURNING *", [id]);
-      if (!r) return null;
-      let resumed = null;
-      if (resume && r.kind === "timer") {
-        const s = await one(
-          "INSERT INTO sessions (person_id, started_at) VALUES (?, ?) ON CONFLICT(person_id) DO NOTHING RETURNING *",
-          [r.person_id, r.start],
-        );
-        resumed = s && sessionOut(s);
+      const del = ["DELETE FROM entries WHERE id = ? RETURNING *", [id]];
+      if (!resume) {
+        const [rows] = await db.batch([del]);
+        return rows[0] ? { deleted: entryOut(rows[0]), resumed: null } : null;
       }
-      return { deleted: entryOut(r), resumed };
+      const [resumed, rows] = await db.batch([
+        [
+          `INSERT INTO sessions (person_id, started_at)
+           SELECT person_id, start FROM entries WHERE id = ? AND kind = 'timer'
+           ON CONFLICT(person_id) DO UPDATE SET started_at = MIN(sessions.started_at, excluded.started_at)
+           RETURNING *`,
+          [id],
+        ],
+        del,
+      ]);
+      if (!rows[0]) return null;
+      return { deleted: entryOut(rows[0]), resumed: resumed[0] ? sessionOut(resumed[0]) : null };
     },
 
     async stats() {

@@ -31,8 +31,11 @@ Cloudflare Pages + Pages Functions + D1. No build step.
 | `migrations/` | D1 schema (`wrangler d1 migrations`), seeds people 1 "Jón" and 2 "Maki" |
 | `test/` | `node:test` tests against the handler with `node:sqlite` in memory and the real migrations |
 
-Sync between phones: the page polls `/api/state` and `/api/stats` every 5 s
-while visible, and at once when it becomes visible again.
+Sync between phones: the page polls `/api/state` (which includes the stats)
+every 5 s while visible, and at once when it becomes visible again; Saga also
+reloads its list. The page is only redrawn when the data changed. After three
+failed polls while the phone is online it reloads once (an expired Access
+session then shows the Cloudflare login).
 
 No auth in the app: access is protected by Cloudflare Access in front of it.
 All input is validated server-side; the UI renders names and notes as text only.
@@ -40,27 +43,27 @@ All input is validated server-side; the UI renders names and notes as text only.
 ## API
 
 JSON in and out. Times are ISO-8601 UTC strings. Errors: `{ "error": "..." }`
-with 400 (validation), 404 (unknown person/entry/path), 409 (stop when not running), 413.
+with 400 (validation), 404 (unknown person/entry/path, including `/api` itself), 409 (stop when not running), 413.
 
 | Method & path | Body | Returns |
 |---|---|---|
-| `GET /api/state` | | `{ people: [{id,name}], running: [{personId,startedAt}], chores: [{id,name,minutes}], serverTime }` |
+| `GET /api/state` | | `{ people: [{id,name}], running: [{personId,startedAt}], chores: [{id,name,minutes}], stats, serverTime }` (stats as `GET /api/stats`) |
 | `GET /api/people` | | `[{id,name}]` |
 | `PUT /api/people/:id` | `{ name }` (1–40 chars) | `{id,name}` |
 | `POST /api/sessions/:personId/start` | | `{personId, startedAt, alreadyRunning}` (idempotent: an already running clock is returned as is) |
-| `POST /api/sessions/:personId/stop` | | `201` Entry, or `409` if not running |
+| `POST /api/sessions/:personId/stop` | | `201 { entry, tooShort: false }`; `200 { entry: null, tooShort: true }` for a run under 1 min (nothing saved); `409` if not running. Atomic (one D1 batch). |
 | `DELETE /api/sessions/:personId` | | `{cancelled: bool}`: throw a running clock away without an entry |
 | `GET /api/entries?limit=50&before=<iso>&personId=<id>` | | `[Entry]`, newest first (limit ≤ 200) |
 | `POST /api/entries` | bonus: `{ personId, chore }` | `201` Entry (chore's fixed minutes, now) |
-| `POST /api/entries` | manual: `{ personId, minutes, start?, note?, chore?, kind? }` | `201` Entry (`kind` lets undo re-create a deleted entry) |
+| `POST /api/entries` | manual: `{ personId, minutes, start?, note?, chore?, kind?, seconds? }` | `201` Entry. `kind` + `seconds` (instead of minutes, up to 7 days) let undo re-create a deleted entry exactly |
 | `GET /api/entries/:id` | | Entry |
 | `PATCH /api/entries/:id` | any of `{ personId, minutes, start, chore, note }` | Entry |
-| `DELETE /api/entries/:id[?resume=1]` | | `{ deleted: Entry, resumed: Session\|null }`; with `resume=1` a stopwatch entry restarts its clock from its original start |
+| `DELETE /api/entries/:id[?resume=1]` | | `{ deleted: Entry, resumed: Session\|null }`. With `resume=1` a stopwatch entry restarts its clock from the entry's start; if the clock was started again meanwhile, its start is moved back to the entry's start (no time lost). Atomic. |
 | `GET /api/stats` | | see below |
-| `GET /healthz` | | `{ok:true}` |
+| `GET /api/healthz` | | `{ok:true}` |
 
-Entry: `{ id, personId, kind: "timer"|"bonus"|"manual", chore, choreName, note, start, end, minutes }`
-(`minutes` to one decimal, `end = start + minutes`; minutes 0–1440, notes ≤ 200 chars).
+Entry: `{ id, personId, kind: "timer"|"bonus"|"manual", chore, choreName, note, start, end, minutes, seconds }`
+(`minutes` to one decimal, `end = start + seconds`; typed minutes 0–1440, notes ≤ 200 chars).
 
 Stats: `{ today, people, thisWeek: {from, minutes: {1: n, 2: n}}, thisMonth: {month, minutes}, days: [{date, minutes}] (14, oldest first), weeks: [{week (Monday), minutes}] (12, oldest first) }`.
 
@@ -83,20 +86,28 @@ for local dev.
 1. `npx wrangler login`
 2. Create the database in the EU jurisdiction:
    `npx wrangler d1 create snurfusa --jurisdiction eu`
-3. Put the printed `database_id` into `wrangler.toml` (replace the zeros) and commit.
+3. Put the printed `database_id` into `wrangler.toml` (replace the zeros) and
+   **commit and push it before the first Git build**: the Pages build reads the
+   D1 binding `DB` from `wrangler.toml`, so no binding is set in the dashboard.
 4. Apply the schema: `npm run db:migrate:remote`
    (`wrangler d1 migrations apply snurfusa --remote`)
 5. Create the Pages project, either
    - **Git**: Cloudflare dashboard → Workers & Pages → Create → Pages → connect
      `jbbjarnason/snurfusa`, production branch `master`, no build command,
-     output directory `public`. Then Settings → Bindings → add D1 binding `DB` →
-     `snurfusa` (wrangler.toml also declares it), or
-   - **CLI**: `npm run deploy` (`wrangler pages deploy`; uses `public/` and the
-     D1 binding from `wrangler.toml`).
+     output directory `public`, or
+   - **CLI**: `npm run deploy` (`wrangler pages deploy`).
 6. Custom domain: Pages project → Custom domains → `snurfusa.vikan.app`.
-7. Cloudflare Zero Trust → Access → Applications → Add → Self-hosted:
-   domain `snurfusa.vikan.app`, attach the existing **Fjölskyldan** policy
-   (email one-time code). Also cover the `*.pages.dev` hostname (or turn
-   on Access for preview deployments) so the app is not reachable around Access.
+7. Cloudflare Zero Trust → Access → Applications → Add → Self-hosted, with
+   **both** hostnames on the same application:
+   - `snurfusa.vikan.app`
+   - `snurfusa.pages.dev` (required: otherwise the app and its API are open
+     to anyone on the pages.dev address)
+
+   Attach the existing **Fjölskyldan** policy (email one-time code). Set the
+   application's session duration to the longest available (e.g. 1 month),
+   so the phones rarely have to log in again.
+8. Check in a private browser window that both `https://snurfusa.vikan.app`
+   and `https://snurfusa.pages.dev` (and `/api/state` on each) ask for the
+   Access login before showing anything.
 
 New migrations later: add `migrations/000N_*.sql`, run step 4 again.
