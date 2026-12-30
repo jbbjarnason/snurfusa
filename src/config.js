@@ -9,9 +9,9 @@ export const TIME_ZONE = "Atlantic/Reykjavik";
 // Bonus chores: one tap adds a fixed entry. Add more here; ids are stored on
 // entries, so never reuse an id for a different chore.
 export const CHORES = [
-  { id: "ryksuga", name: "Kveikja á ryksuguróbót", minutes: 5 },
-  { id: "uppthvottur-inn", name: "Kveikja á uppþvottavél", minutes: 5 },
   { id: "uppthvottur-ut", name: "Taka úr uppþvottavél", minutes: 5 },
+  { id: "uppthvottur-inn", name: "Kveikja á uppþvottavél", minutes: 5 },
+  { id: "ryksuga", name: "Kveikja á ryksuguróbót", minutes: 5 },
   { id: "thvottavel-inn", name: "Setja í þvottavél", minutes: 5 },
   { id: "thurrkari-inn", name: "Setja í þurrkara", minutes: 5 },
   { id: "thurrkari-ut", name: "Taka úr þurrkara", minutes: 5 },

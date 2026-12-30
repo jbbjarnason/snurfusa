@@ -34,6 +34,8 @@ const sessionOut = (r) => ({ personId: r.person_id, startedAt: r.started_at });
 // Streaks (current and longest) are counted within this many days back.
 export const STREAK_DAYS = 400;
 
+const personOut = (r) => r && { id: r.id, name: r.name, linked: !!r.linked };
+
 export function createStore(db, { now = () => new Date() } = {}) {
   const one = async (sql, params) => (await db.all(sql, params))[0] ?? null;
   const iso = () => now().toISOString();
@@ -48,12 +50,36 @@ export function createStore(db, { now = () => new Date() } = {}) {
   }
 
   return {
-    listPeople: () => db.all("SELECT id, name FROM people ORDER BY id", []),
+    // `linked`: whether a login email is tied to the person (the email itself is never sent out).
+    listPeople: async () => (await db.all("SELECT id, name, email IS NOT NULL AS linked FROM people ORDER BY id", [])).map(personOut),
     async getPerson(id) {
-      return one("SELECT id, name FROM people WHERE id = ?", [id]);
+      return personOut(await one("SELECT id, name, email IS NOT NULL AS linked FROM people WHERE id = ?", [id]));
     },
     async renamePerson(id, name) {
-      return one("UPDATE people SET name = ? WHERE id = ? RETURNING id, name", [name, id]);
+      return personOut(await one("UPDATE people SET name = ? WHERE id = ? RETURNING id, name, email IS NOT NULL AS linked", [name, id]));
+    },
+    async personByEmail(email) {
+      return personOut(await one("SELECT id, name, 1 AS linked FROM people WHERE email = ?", [email]));
+    },
+    /**
+     * Link a new login to the first person without one, naming them `name`.
+     * One statement, so two first logins at once can't take the same person.
+     * Returns null when everyone is linked already.
+     */
+    async claimPerson(email, name) {
+      return personOut(
+        await one(
+          `UPDATE people SET email = ?, name = ?
+           WHERE id = (SELECT MIN(id) FROM people WHERE email IS NULL)
+             AND NOT EXISTS (SELECT 1 FROM people WHERE email = ?)
+           RETURNING id, name, 1 AS linked`,
+          [email, name, email],
+        ),
+      );
+    },
+    /** Free a person for the next new login (entries stay on the person). */
+    async unlinkPerson(id) {
+      return personOut(await one("UPDATE people SET email = NULL WHERE id = ? RETURNING id, name, 0 AS linked", [id]));
     },
 
     async listSessions() {

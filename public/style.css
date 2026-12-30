@@ -59,9 +59,6 @@ main { display: flex; flex-direction: column; gap: 11px; padding: 11px 16px 0; m
 .halves { display: grid; grid-template-columns: var(--w1) var(--w2); gap: 3px; border-radius: var(--r-board); overflow: hidden; transition: grid-template-columns 400ms ease-out; }
 .half { color: var(--on); padding: 12px 14px 10px; text-align: left; position: relative; display: block; min-width: 0; }
 .half > * { pointer-events: none; position: relative; }
-/* Tap name/score to pick "me"; the chip row below stays out of it. */
-.half .sel { position: absolute; inset: 0 0 58px 0; pointer-events: auto; }
-.half .chip { pointer-events: auto; }
 .half.p1 { background: linear-gradient(160deg, var(--p1), var(--p1-d)); }
 .half.p2 { background: linear-gradient(200deg, var(--p2), var(--p2-d)); text-align: right; }
 /* Keep the score clear of the VS badge on the shared edge. */
@@ -72,17 +69,13 @@ main { display: flex; flex-direction: column; gap: 11px; padding: 11px 16px 0; m
 .half .name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .half .score { font: 800 50px/1 var(--disp); letter-spacing: -0.5px; margin-top: 6px; white-space: nowrap; }
 .half .score small { font-size: 16px; font-weight: 700; letter-spacing: 0; opacity: 0.9; margin: 0 2px; }
-.half .r2 { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 44px; margin-top: 4px; }
+.half .r2 { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 28px; margin-top: 4px; }
 .half.p2 .r2 { justify-content: flex-end; }
+.half .st .num { font-size: 15px; }
 .half .st { font-size: 12.5px; font-weight: 700; display: flex; gap: 5px; align-items: center; }
 .board.sm .half { padding: 12px 14px; }
 .board.sm .half .score { font-size: 44px; }
 .board.sm .vs { top: 26px; }
-.chip { height: 44px; min-width: 96px; padding: 0 14px; border-radius: 999px; font: 800 17px/1 var(--disp); text-transform: uppercase; letter-spacing: 0.6px; display: flex; align-items: center; justify-content: center; gap: 7px; white-space: nowrap; }
-.chip.start { background: #fff; color: #10201e; box-shadow: 0 2px 0 rgb(0 0 0 / 0.25); }
-.chip.start::before { content: ""; border: 6px solid transparent; border-left: 9px solid currentColor; border-right: 0; }
-.chip.stopc { border: 2.5px solid #fff; color: #fff; }
-.chip.stopc::before { content: ""; width: 11px; height: 11px; border-radius: 2px; background: currentColor; }
 .crown { width: 26px; height: 26px; transform: rotate(-12deg); margin-top: -6px; flex: none; }
 .crown.hop { animation: hop 500ms ease-out; }
 @keyframes hop { 0% { transform: translateY(-14px) rotate(0); opacity: 0; } 60% { transform: translateY(0) rotate(-18deg); opacity: 1; } 80% { transform: rotate(-6deg); } 100% { transform: rotate(-12deg); } }
@@ -240,3 +233,14 @@ th:first-child, td:first-child { text-align: left; }
   .burst { display: none; }
   .toast i { display: none; }
 }
+
+/* A login that isn't one of the two people. */
+.blocked .tabs, .blocked #banner { display: none; }
+.blocked-msg { margin: 48px 8px; text-align: center; }
+.blocked-msg h2 { font: 800 24px/1.2 var(--disp); text-transform: none; letter-spacing: 0; margin-bottom: 12px; }
+.blocked-msg p { color: var(--ink-2); font-size: 16px; line-height: 1.45; }
+.sheet .sub-h { font-size: 15px; margin-top: 18px; }
+.f.link { flex-wrap: wrap; gap: 8px; }
+.f.link .ask { flex-basis: 100%; text-align: left; }
+.f.link .two { flex-basis: 100%; }
+.sec.sm { height: 40px; padding: 0 14px; font-size: 14px; }

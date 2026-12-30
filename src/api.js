@@ -76,16 +76,60 @@ async function person(store, v) {
   return id;
 }
 
+// Behind Cloudflare Access a login may only touch its own clock and entries.
+// Without Access (local dev) `me` is null and everything is allowed.
+const own = (me, personId) => {
+  if (me && personId !== me.id) throw new HttpError(403, "not_yours");
+  return personId;
+};
+async function ownEntry(store, me, id) {
+  const e = await store.getEntry(id);
+  if (!e) throw new HttpError(404, "no such entry");
+  own(me, e.personId);
+  return e;
+}
+
+// Name for a newly linked person: the Google first name the app sends
+// (URI-encoded, from /cdn-cgi/access/get-identity), else the email's local part.
+function loginName(request, email) {
+  let n = "";
+  try {
+    n = cleanText(decodeURIComponent(request.headers.get("x-snurfusa-name") || ""), 40, "name");
+  } catch {
+    n = "";
+  }
+  if (!n) n = email.split("@")[0].slice(0, 40);
+  return n.charAt(0).toLocaleUpperCase("is") + n.slice(1);
+}
+
+/**
+ * Who is asking. Cloudflare Access (in front of every hostname of the app)
+ * sets Cf-Access-Authenticated-User-Email; we trust it and don't verify the
+ * JWT. A new email takes the first unlinked person; when both are linked,
+ * any other email is not a member.
+ * Returns { identity: false } without the header (local dev).
+ */
+async function whoami(request, store) {
+  const email = (request.headers.get("cf-access-authenticated-user-email") || "").trim().toLowerCase();
+  if (!email) return { identity: false, me: null };
+  const me = (await store.personByEmail(email)) || (await store.claimPerson(email, loginName(request, email))) || (await store.personByEmail(email)); // last: a parallel first request linked it
+  if (!me) throw new HttpError(403, "not_member");
+  return { identity: true, me };
+}
+
 async function route(request, store, url) {
   const method = request.method;
   const p = url.pathname.replace(/\/+$/, "").split("/").slice(2); // drop "", "api"
 
   if (method === "GET" && p[0] === "healthz" && p.length === 1) return json(200, { ok: true });
 
+  const { identity, me } = await whoami(request, store);
+
   // GET /api/state: everything the app shows, polled every few seconds (one request).
   if (method === "GET" && p[0] === "state" && p.length === 1) {
     const [people, running, stats] = await Promise.all([store.listPeople(), store.listSessions(), store.stats()]);
-    return json(200, { people, running, chores: CHORES, stats, serverTime: new Date().toISOString() });
+    // me: the logged-in person's id (null in local dev without Access).
+    return json(200, { me: me?.id ?? null, identity, people, running, chores: CHORES, stats, serverTime: new Date().toISOString() });
   }
 
   if (p[0] === "people" && p.length === 1 && method === "GET") return json(200, await store.listPeople());
@@ -95,10 +139,15 @@ async function route(request, store, url) {
     if (!name) throw bad("name must not be empty");
     return json(200, await store.renamePerson(id, name));
   }
+  // DELETE /api/people/:id/email: unlink a login (the next new login takes this person).
+  if (p[0] === "people" && p.length === 3 && p[2] === "email" && method === "DELETE") {
+    const id = await person(store, p[1]);
+    return json(200, await store.unlinkPerson(id));
+  }
 
   // /api/sessions/:personId/(start|stop) and DELETE /api/sessions/:personId
   if (p[0] === "sessions" && p.length >= 2) {
-    const id = await person(store, p[1]);
+    const id = own(me, await person(store, p[1]));
     if (method === "POST" && p[2] === "start" && p.length === 3) return json(200, await store.startSession(id));
     if (method === "POST" && p[2] === "stop" && p.length === 3) {
       const r = await store.stopSession(id);
@@ -117,7 +166,7 @@ async function route(request, store, url) {
     }
     if (method === "POST") {
       const b = await readJson(request);
-      const personId = await person(store, b.personId);
+      const personId = own(me, await person(store, b.personId));
       // Bonus: { personId, chore } — fixed minutes from the chore list.
       if (b.minutes === undefined && b.seconds === undefined) {
         if (!choreIds.has(b.chore)) throw bad("unknown chore");
@@ -148,9 +197,10 @@ async function route(request, store, url) {
       return e ? json(200, e) : json(404, { error: "no such entry" });
     }
     if (method === "PATCH") {
+      await ownEntry(store, me, id);
       const b = await readJson(request);
       const patch = {};
-      if (b.personId !== undefined) patch.personId = await person(store, b.personId);
+      if (b.personId !== undefined) patch.personId = own(me, await person(store, b.personId));
       if (b.minutes !== undefined) patch.minutes = minutesVal(b.minutes);
       if (b.start !== undefined) patch.start = instant(b.start, "start");
       if (b.chore !== undefined) patch.chore = choreVal(b.chore);
@@ -159,6 +209,7 @@ async function route(request, store, url) {
       return e ? json(200, e) : json(404, { error: "no such entry" });
     }
     if (method === "DELETE") {
+      await ownEntry(store, me, id);
       const r = await store.deleteEntry(id, { resume: url.searchParams.get("resume") === "1" });
       return r ? json(200, r) : json(404, { error: "no such entry" });
     }

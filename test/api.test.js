@@ -12,8 +12,8 @@ let store;
 const at = (iso) => (clock = new Date(iso));
 const later = (minutes) => (clock = new Date(clock.getTime() + minutes * 60_000));
 
-async function call(method, path, body) {
-  const init = { method, headers: { "content-type": "application/json" } };
+async function call(method, path, body, headers = {}) {
+  const init = { method, headers: { "content-type": "application/json", ...headers } };
   if (body !== undefined) init.body = typeof body === "string" ? body : JSON.stringify(body);
   const res = await handle(new Request(`http://test${path}`, init), store);
   return { status: res.status, body: await res.json() };
@@ -28,13 +28,15 @@ describe("people and state", () => {
   test("defaults, chores, rename, validation", async () => {
     const s = await call("GET", "/api/state");
     assert.equal(s.status, 200);
-    assert.deepEqual(s.body.people, [{ id: 1, name: "Jón" }, { id: 2, name: "Maki" }]);
+    assert.deepEqual(s.body.people, [{ id: 1, name: "Jón", linked: false }, { id: 2, name: "Maki", linked: false }]);
+    assert.equal(s.body.me, null); // no Access header: local dev
+    assert.equal(s.body.identity, false);
     assert.equal(s.body.chores.length, 6);
     assert.ok(s.body.chores.every((c) => c.minutes === 5));
     assert.deepEqual(s.body.running, []);
     assert.equal(s.body.stats.today, "2026-12-30"); // stats ride along with state
 
-    assert.deepEqual((await call("PUT", "/api/people/2", { name: "  Gunna " })).body, { id: 2, name: "Gunna" });
+    assert.deepEqual((await call("PUT", "/api/people/2", { name: "  Gunna " })).body, { id: 2, name: "Gunna", linked: false });
     // Markup is stored as plain text; the UI never renders it as HTML.
     assert.equal((await call("PUT", "/api/people/1", { name: "<b>Jón</b>" })).body.name, "<b>Jón</b>");
     assert.equal((await call("PUT", "/api/people/1", { name: "" })).status, 400);
@@ -272,5 +274,69 @@ describe("streak (household, Reykjavik days)", () => {
     for (const n of [401, 402, 403, 404, 405, 20, 21]) await store.addManual({ personId: 1, minutes: 5, start: day(n) });
     const s = (await call("GET", "/api/state")).body.stats.streak;
     assert.deepEqual(s, { days: 0, longest: 2, loggedToday: false });
+  });
+});
+
+describe("identity (Cloudflare Access email)", () => {
+  const as = (email, name) => ({ "cf-access-authenticated-user-email": email, ...(name ? { "x-snurfusa-name": encodeURIComponent(name) } : {}) });
+  const A = as("jon@example.com", "Jón");
+  const B = as("Maki.Person@Example.com");
+
+  test("first login takes person 1 with its Google first name, second takes person 2", async () => {
+    let s = await call("GET", "/api/state", undefined, A);
+    assert.equal(s.body.me, 1);
+    assert.equal(s.body.identity, true);
+    assert.deepEqual(s.body.people[0], { id: 1, name: "Jón", linked: true });
+    assert.equal(s.body.people[1].linked, false);
+    // Same login again: same person, nothing re-linked.
+    assert.equal((await call("GET", "/api/state", undefined, as("JON@example.com"))).body.me, 1);
+    // Second login without a name: email local part, capitalised; case-insensitive.
+    s = await call("GET", "/api/state", undefined, B);
+    assert.equal(s.body.me, 2);
+    assert.equal(s.body.people[1].name, "Maki.person");
+    assert.ok(!JSON.stringify(s.body).includes("@")); // emails are never sent out
+  });
+
+  test("a third login is not a member, on every route", async () => {
+    await call("GET", "/api/state", undefined, A);
+    await call("GET", "/api/state", undefined, B);
+    const C = as("someone@example.com", "Sigga");
+    for (const [m, path, body] of [["GET", "/api/state"], ["GET", "/api/entries"], ["GET", "/api/stats"], ["POST", "/api/sessions/1/start"], ["POST", "/api/entries", { personId: 1, chore: "ryksuga" }], ["PUT", "/api/people/1", { name: "X" }]]) {
+      const r = await call(m, path, body, C);
+      assert.deepEqual([r.status, r.body], [403, { error: "not_member" }], `${m} ${path}`);
+    }
+    assert.equal((await call("GET", "/api/state")).body.people[0].name, "Jón"); // nothing changed
+  });
+
+  test("own clock and entries only", async () => {
+    await call("GET", "/api/state", undefined, A);
+    await call("GET", "/api/state", undefined, B);
+    assert.equal((await call("POST", "/api/sessions/2/start", undefined, A)).status, 403);
+    assert.equal((await call("POST", "/api/sessions/1/start", undefined, A)).status, 200);
+    assert.equal((await call("POST", "/api/sessions/1/stop", undefined, B)).status, 403);
+    assert.equal((await call("DELETE", "/api/sessions/1", undefined, B)).status, 403);
+    assert.equal((await call("POST", "/api/entries", { personId: 2, chore: "ryksuga" }, A)).status, 403);
+    const mine = (await call("POST", "/api/entries", { personId: 1, chore: "ryksuga" }, A)).body;
+    assert.equal((await call("PATCH", `/api/entries/${mine.id}`, { minutes: 9 }, B)).status, 403);
+    assert.equal((await call("DELETE", `/api/entries/${mine.id}`, undefined, B)).status, 403);
+    // Can't hand an entry to the other person either.
+    assert.equal((await call("PATCH", `/api/entries/${mine.id}`, { personId: 2 }, A)).status, 403);
+    assert.equal((await call("PATCH", `/api/entries/${mine.id}`, { minutes: 9 }, A)).body.minutes, 9);
+    // Reading the other's entries is fine.
+    assert.equal((await call("GET", "/api/entries", undefined, B)).body.length, 1);
+    assert.equal((await call("DELETE", `/api/entries/${mine.id}`, undefined, A)).status, 200);
+  });
+
+  test("unlink frees the person for the next new login; entries stay", async () => {
+    await call("GET", "/api/state", undefined, A);
+    await call("GET", "/api/state", undefined, B);
+    await call("POST", "/api/entries", { personId: 2, chore: "ryksuga" }, B);
+    const u = await call("DELETE", "/api/people/2/email", undefined, A);
+    assert.deepEqual(u.body, { id: 2, name: "Maki.person", linked: false });
+    const s = await call("GET", "/api/state", undefined, as("maki@example.com", "Maki"));
+    assert.equal(s.body.me, 2);
+    assert.equal(s.body.people[1].name, "Maki");
+    assert.equal(s.body.stats.thisWeek.minutes[2], 5); // the entry stayed on person 2
+    assert.equal((await call("GET", "/api/state", undefined, B)).status, 403); // old login is out now
   });
 });

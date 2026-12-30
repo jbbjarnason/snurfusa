@@ -30,7 +30,9 @@ const S = {
   open: { day: false, week: false }, // "Sýna tölur" open state survives re-renders
   busy: new Set(), // in-flight actions ("clock:1", "bonus:ryksuga"): repeat taps are ignored
   sig: "", // last fetched data; render is skipped when nothing changed
-  pop: null, // { chore } while the "+5 mín!" pop shows
+  pop: null, // { chore, at } while the "+5 mín!" pop shows
+  identity: false, // true behind Cloudflare Access: "me" comes from the login
+  blocked: false, // this login isn't one of the two people
 };
 
 // ---------- DOM helpers ----------
@@ -60,10 +62,27 @@ class ApiError extends Error {
     this.status = status;
   }
 }
+// First name from the Cloudflare Access login (Google given_name). The server
+// names a person with it when it links a new login; fetched once per device.
+let givenName = localStorage.getItem("snurfusa.given");
+async function loadGivenName() {
+  if (givenName !== null) return;
+  try {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), 3000);
+    const res = await fetch("/cdn-cgi/access/get-identity", { credentials: "include", signal: ctl.signal });
+    clearTimeout(t);
+    const id = res.ok ? await res.json() : {};
+    givenName = String(id.given_name || (id.name || "").split(" ")[0] || "").slice(0, 40);
+  } catch {
+    givenName = "";
+  }
+  localStorage.setItem("snurfusa.given", givenName);
+}
 async function api(method, path, body) {
   const res = await fetch(`/api/${path}`, {
     method,
-    headers: body ? { "content-type": "application/json" } : {},
+    headers: { ...(body ? { "content-type": "application/json" } : {}), ...(givenName ? { "x-snurfusa-name": encodeURIComponent(givenName) } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   // An expired Cloudflare Access session answers with a redirect/HTML login page.
@@ -194,6 +213,8 @@ async function loadState() {
   S.running = s.running;
   S.chores = s.chores;
   S.stats = s.stats;
+  S.identity = !!s.identity;
+  if (s.identity) S.me = s.me;
   return s;
 }
 async function loadEntries(limit = Math.min(200, Math.max(50, S.entries.length))) {
@@ -230,12 +251,14 @@ async function refresh(force = false) {
     failedPolls = 0;
     $banner.hidden = true;
     S.loaded = true;
-    if (!S.me || !S.people.some((p) => p.id === S.me)) pickMe();
+    // Local dev (no Access): ask once on this device. Behind Access the login decides.
+    if (!S.identity && (!S.me || !S.people.some((p) => p.id === S.me))) pickMe();
     const sig = JSON.stringify([s.people, s.running, s.chores, s.stats, entries]);
     if (!force && sig === S.sig) return; // nothing new: timers keep ticking via tick()
     S.sig = sig;
   } catch (e) {
     console.warn(e);
+    if (e.status === 403 && e.message === "not_member") return showBlocked();
     $banner.hidden = false;
     if (++failedPolls >= 3 && navigator.onLine) reloadForLogin();
     if (!force) return;
@@ -262,6 +285,7 @@ function liveDur(id, base, fromKey, tag = "span", attrs = {}) {
 }
 
 function render() {
+  if (S.blocked) return;
   const t = tab();
   document.querySelectorAll(".tabs a").forEach((a) => (a.dataset.tab === t ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
   document.body.classList.toggle("on-saga", t === "saga");
@@ -275,6 +299,17 @@ function renderHeader(t) {
   const streakChip = days > 0 && el("span", { class: "streak" }, icon("i-flame"), days === 1 ? "1 dags röð" : `${days} daga röð`);
   if (t !== "klukka") return $top.replaceChildren(el("h1", { class: "title" }, t === "saga" ? "Saga" : "Tölfræði"), streakChip || "");
   $top.replaceChildren(el("img", { class: "mark", src: "/icon.svg", alt: "" }), el("b", {}, "Snurfusa"), streakChip || "");
+}
+// A login that isn't one of the two people: a friendly page, no data, no polling.
+function showBlocked() {
+  S.blocked = true;
+  clearInterval(poll);
+  closeSheet();
+  document.body.classList.add("blocked");
+  $top.replaceChildren(el("img", { class: "mark", src: "/icon.svg", alt: "" }), el("b", {}, "Snurfusa"));
+  $view.replaceChildren(
+    el("section", { class: "blocked-msg" }, el("h2", {}, "Þessi aðgangur er ekki skráður í Snurfusa"), el("p", {}, "Snurfusa er fyrir tvo, og báðir eru þegar skráðir. Ef þú átt að vera hér, biddu hinn að aftengja aðganginn sinn í Saga → Breyta nöfnum.")),
+  );
 }
 function setMe(id) {
   S.me = id;
@@ -338,19 +373,14 @@ function board(period, { small = false } = {}) {
     const mine = r.id === me;
     const run = runOf(r.id);
     const kids = [
-      !small && el("button", { class: "sel", "aria-pressed": String(mine), "aria-label": `Velja ${r.name}`, onclick: () => setMe(r.id) }),
       el("div", { class: "name" }, lead?.id === r.id && icon("i-crown", `crown${hop ? " hop" : ""}`), el("span", {}, r.name)),
       liveDur(r.id, r.base, r.from, "div", { class: "score num" }),
     ];
     if (!small) {
-      let r2;
-      if (mine) r2 = el("span", { class: "st" }, run ? [el("span", { class: "live" }), "í gangi"] : "í pásu");
-      else {
-        const busy = S.busy.has(`clock:${r.id}`);
-        r2 = run
-          ? el("button", { class: "chip stopc", disabled: busy, "aria-label": `Stoppa klukku: ${r.name}`, onclick: () => clockTap(r.id, true) }, el("span", { class: "num", "data-start": run.startedAt }, fmtTimer(now() - Date.parse(run.startedAt))))
-          : el("button", { class: "chip start", disabled: busy, "aria-label": `Byrja klukku: ${r.name}`, onclick: () => clockTap(r.id, false) }, "Byrja");
-      }
+      // Status only: each person runs their own clock (the partner's shows its time read-only).
+      const r2 = run
+        ? el("span", { class: "st" }, el("span", { class: "live" }), mine ? "í gangi" : el("span", { class: "num", "data-start": run.startedAt }, fmtTimer(now() - Date.parse(run.startedAt))))
+        : el("span", { class: "st" }, "í pásu");
       kids.push(el("div", { class: "r2" }, r2));
     }
     return el("div", { class: `half ${pc(r.id)}${i === 0 ? "" : ""}` }, kids);
@@ -581,6 +611,8 @@ function runningRow(r) {
     ),
   );
 }
+// Behind Access each login edits only its own entries (the server enforces it too).
+const canEdit = (personId) => !S.identity || personId === S.me;
 function entryRow(e) {
   const when = e.kind === "bonus" ? hhmm(e.start) : `${hhmm(e.start)}–${hhmm(e.end)}`;
   const sub = [person(e.personId).name, when, e.note && e.note !== entryTitle(e) ? e.note : null].filter(Boolean).join(" · ");
@@ -588,8 +620,8 @@ function entryRow(e) {
     "li",
     {},
     el(
-      "button",
-      { class: `rowi ${pc(e.personId)}`, onclick: () => editSheet(e) },
+      canEdit(e.personId) ? "button" : "div",
+      { class: `rowi ${pc(e.personId)}`, onclick: canEdit(e.personId) ? () => editSheet(e) : null },
       el("span", { class: "bdg" }, badge(e)),
       el("div", { class: "grow" }, el("div", { class: "tt" }, entryTitle(e)), el("div", { class: "sub" }, dot(e.personId), sub)),
       el("span", { class: "dur" }, durNodes(e.minutes)),
@@ -598,7 +630,6 @@ function entryRow(e) {
 }
 
 function editSheet(e, hint) {
-  let who = e.personId;
   const dateText = (k) => `${dayLong(k)} ${k.slice(0, 4)}`;
   const dateShown = el("span", {}, dateText(e.start.slice(0, 10)));
   const timeShown = el("span", { class: "num" }, e.start.slice(11, 16));
@@ -607,10 +638,6 @@ function editSheet(e, hint) {
   const mins = el("input", { type: "text", inputmode: "numeric", value: Math.round(e.minutes), "aria-label": "Lengd í mínútum" });
   const err = el("p", { class: "err", role: "alert" });
   const step = (d) => (mins.value = Math.min(600, Math.max(1, (parseInt(mins.value, 10) || 0) + d)));
-  const whoPk = el("div", { class: "pk", role: "group", "aria-label": "Hver" });
-  const drawWho = () =>
-    whoPk.replaceChildren(...S.people.map((p) => el("button", { class: pc(p.id), "aria-pressed": String(who === p.id), onclick: () => ((who = p.id), drawWho()) }, p.name)));
-  drawWho();
 
   const save = () => {
     const raw = mins.value.trim();
@@ -621,7 +648,6 @@ function editSheet(e, hint) {
     if (Number.isNaN(t)) return;
     const startIso = new Date(t).toISOString();
     const patch = {};
-    if (who !== e.personId) patch.personId = who;
     if (lengthChanged) patch.minutes = m;
     if (startIso.slice(0, 16) !== e.start.slice(0, 16)) patch.start = startIso;
     closeSheet();
@@ -651,7 +677,7 @@ function editSheet(e, hint) {
   openSheet([
     el("h3", {}, "Breyta færslu"),
     hint && el("p", { class: "hint" }, hint),
-    el("div", { class: "f" }, el("span", { class: "lb" }, "Hver"), whoPk),
+    el("div", { class: "f" }, el("span", { class: "lb" }, "Hver"), el("span", { class: "ro" }, dot(e.personId), " ", person(e.personId).name)),
     el("div", { class: "f" }, el("span", { class: "lb" }, "Tegund"), el("span", { class: "ro" }, e.choreName || kindName(e))),
     el("div", { class: "f" }, el("span", { class: "lb" }, "Dagur"), el("label", { class: "val" }, dateShown, date)),
     el("div", { class: "f" }, el("span", { class: "lb" }, "Byrjaði kl."), el("label", { class: "val" }, timeShown, time)),
@@ -684,10 +710,31 @@ function namesSheet() {
       toast("Vistað");
     });
   };
+  // Behind Access: unlink a login so the next new login takes this person (to fix a mix-up).
+  const linkRow = (p) => {
+    const box = el("div", { class: "f link" });
+    const draw = () =>
+      box.replaceChildren(
+        el("span", { class: "lb" }, p.id === S.me ? `${p.name} (þú)` : p.name),
+        p.linked ? el("button", { class: "sec sm", onclick: ask }, "Aftengja aðgang") : el("span", { class: "ro" }, "Bíður eftir innskráningu"),
+      );
+    const ask = () =>
+      box.replaceChildren(
+        el("p", { class: "ask" }, `Aftengja ${p.name}? Næsti nýi aðgangur sem opnar Snurfusa tekur þetta sæti. Færslurnar haldast.`),
+        el("div", { class: "two" }, el("button", { class: "sec", onclick: draw }, "Hætta við"), el("button", { class: "kill", onclick: unlink }, "Aftengja")),
+      );
+    const unlink = () => {
+      closeSheet();
+      return write(async () => (await api("DELETE", `people/${p.id}/email`), toast(`${p.name} aftengd(ur)`)));
+    };
+    draw();
+    return box;
+  };
   openSheet([
     el("h3", {}, "Breyta nöfnum"),
     S.people.map((p, i) => el("label", { class: "f" }, el("span", { class: "lb" }, `Nafn ${i + 1}`), inputs[i])),
     err,
+    S.identity && [el("h3", { class: "sub-h" }, "Aðgangar"), S.people.map(linkRow)],
     el("div", { class: "acts" }, el("button", { class: "pri", onclick: save }, "Vista"), el("button", { class: "sec", onclick: closeSheet }, "Hætta við")),
   ]);
 }
@@ -848,6 +895,7 @@ function fitScores() {
 let poll;
 function startPolling() {
   clearInterval(poll);
+  if (S.blocked) return;
   if (document.visibilityState === "visible") poll = setInterval(refresh, POLL_MS);
 }
 document.addEventListener("visibilitychange", () => {
@@ -862,7 +910,7 @@ window.addEventListener("hashchange", () => {
 });
 render();
 setInterval(tick, 1000);
-refresh(true).then(startPolling);
+loadGivenName().then(() => refresh(true)).then(startPolling);
 if ("serviceWorker" in navigator) {
   // An installed app can stay open for days: check for a new version on return,
   // and reload once when it takes over. Not on first install (no controller yet),

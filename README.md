@@ -37,19 +37,47 @@ reloads its list. The page is only redrawn when the data changed. After three
 failed polls while the phone is online it reloads once (an expired Access
 session then shows the Cloudflare login).
 
-No auth in the app: access is protected by Cloudflare Access in front of it.
+## Who is who (Cloudflare Access login)
+
+The app has no login of its own. Cloudflare Access sits in front of **both**
+hostnames (snurfusa.vikan.app and snurfusa.pages.dev) and adds
+`Cf-Access-Authenticated-User-Email` to every request; the API trusts that
+header and does not verify the Access JWT (`Cf-Access-Jwt-Assertion`). So the
+app must never be reachable without Access in front.
+
+- The first login the app hasn't seen takes person 1, the second person 2
+  (lowest unlinked id; one atomic UPDATE). The person is named from the
+  Google first name, which the page reads once from
+  `/cdn-cgi/access/get-identity` and sends as `X-Snurfusa-Name`
+  (URI-encoded); without it, the part of the email before `@`, capitalised.
+  Names stay editable. Existing entries stay on their person ids.
+- After that "me" is the person linked to the login: no picker, no switching.
+- Once both are linked, any other login gets `403 {"error":"not_member"}` on
+  every `/api` route except `/api/healthz`, and the page shows "Þessi aðgangur
+  er ekki skráður í Snurfusa" with no data.
+- Each login may start/stop/cancel only its own clock and add, edit or delete
+  only its own entries (`403 {"error":"not_yours"}`); both can read everything
+  and rename both people.
+- To fix a mix-up: Saga → Breyta nöfnum → Aftengja aðgang. The next new
+  login takes that person.
+- Emails are stored in `people.email` and never sent to the page (only `linked`).
+
+Without the header (local `wrangler pages dev`, tests) there is no identity:
+everything is allowed and each device picks "me" once (stored in localStorage).
+
 All input is validated server-side; the UI renders names and notes as text only.
 
 ## API
 
 JSON in and out. Times are ISO-8601 UTC strings. Errors: `{ "error": "..." }`
-with 400 (validation), 404 (unknown person/entry/path, including `/api` itself), 409 (stop when not running), 413.
+with 400 (validation), 403 (`not_member`, `not_yours`; only behind Access), 404 (unknown person/entry/path, including `/api` itself), 409 (stop when not running), 413.
 
 | Method & path | Body | Returns |
 |---|---|---|
-| `GET /api/state` | | `{ people: [{id,name}], running: [{personId,startedAt}], chores: [{id,name,minutes}], stats, serverTime }` (stats as `GET /api/stats`) |
-| `GET /api/people` | | `[{id,name}]` |
-| `PUT /api/people/:id` | `{ name }` (1–40 chars) | `{id,name}` |
+| `GET /api/state` | | `{ me, identity, people: [{id,name,linked}], running: [{personId,startedAt}], chores: [{id,name,minutes}], stats, serverTime }` (stats as `GET /api/stats`; `me` = the logged-in person's id, `null` and `identity: false` without Access) |
+| `GET /api/people` | | `[{id,name,linked}]` |
+| `PUT /api/people/:id` | `{ name }` (1–40 chars) | `{id,name,linked}` |
+| `DELETE /api/people/:id/email` | | `{id,name,linked:false}`: unlink the login; the next new login takes this person |
 | `POST /api/sessions/:personId/start` | | `{personId, startedAt, alreadyRunning}` (idempotent: an already running clock is returned as is) |
 | `POST /api/sessions/:personId/stop` | | `201 { entry, tooShort: false }`; `200 { entry: null, tooShort: true }` for a run under 1 min (nothing saved); `409` if not running. Atomic (one D1 batch). |
 | `DELETE /api/sessions/:personId` | | `{cancelled: bool}`: throw a running clock away without an entry |
@@ -57,7 +85,7 @@ with 400 (validation), 404 (unknown person/entry/path, including `/api` itself),
 | `POST /api/entries` | bonus: `{ personId, chore }` | `201` Entry (chore's fixed minutes, now) |
 | `POST /api/entries` | manual: `{ personId, minutes, start?, note?, chore?, kind?, seconds? }` | `201` Entry. `kind` + `seconds` (instead of minutes, up to 7 days) let undo re-create a deleted entry exactly |
 | `GET /api/entries/:id` | | Entry |
-| `PATCH /api/entries/:id` | any of `{ personId, minutes, start, chore, note }` | Entry |
+| `PATCH /api/entries/:id` | any of `{ personId, minutes, start, chore, note }` | Entry (behind Access only your own entries, and `personId` only to yourself) |
 | `DELETE /api/entries/:id[?resume=1]` | | `{ deleted: Entry, resumed: Session\|null }`. With `resume=1` a stopwatch entry restarts its clock from the entry's start; if the clock was started again meanwhile, its start is moved back to the entry's start (no time lost). Atomic. |
 | `GET /api/stats` | | see below |
 | `GET /api/healthz` | | `{ok:true}` |
