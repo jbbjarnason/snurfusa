@@ -1,4 +1,4 @@
-// Snurfusa phone app (design.md). No framework, no build step.
+// Snurfusa phone app, design A "Einvígið" (design.md). No framework, no build step.
 // All user text goes through el()/textContent, never innerHTML.
 
 // Atlantic/Reykjavik is UTC all year, so day keys and <input type=date/time>
@@ -30,6 +30,7 @@ const S = {
   open: { day: false, week: false }, // "Sýna tölur" open state survives re-renders
   busy: new Set(), // in-flight actions ("clock:1", "bonus:ryksuga"): repeat taps are ignored
   sig: "", // last fetched data; render is skipped when nothing changed
+  pop: null, // { chore } while the "+5 mín!" pop shows
 };
 
 // ---------- DOM helpers ----------
@@ -115,7 +116,6 @@ function fmtTimer(ms) {
 
 const person = (id) => S.people.find((p) => p.id === id) || { id, name: "?" };
 const pc = (id) => (id === 2 ? "p2" : "p1");
-const other = () => S.people.find((p) => p.id !== S.me)?.id ?? 2;
 const runOf = (id) => S.running.find((r) => r.personId === id);
 const dot = (id) => el("span", { class: `dot ${pc(id)}` });
 
@@ -128,18 +128,6 @@ const runningSince = (id, fromKey) => {
   const f = runFrom(id, fromKey);
   return f == null ? 0 : Math.max(0, (now() - f) / 60000);
 };
-// A live total: stored minutes + the running clock since `fromKey`; tick() keeps it fresh.
-function liveTotal(id, base, fromKey, attrs = {}) {
-  const f = runFrom(id, fromKey);
-  return el("span", { ...attrs, "data-base": base, "data-from": f == null ? null : new Date(f).toISOString() }, fmtDur(base + runningSince(id, fromKey)));
-}
-function lead(a, b, end = "") {
-  const d = Math.round(a.min) - Math.round(b.min);
-  if (d === 0) return `Jafnt hjá ykkur${end}`;
-  const [w, diff] = d > 0 ? [a, d] : [b, -d];
-  return `${w.name} er ${fmtDur(diff)} á undan${end}`;
-}
-
 // ---------- toast ----------
 let toastTimer;
 let toastMeta = null; // { undo: true, stopOf: personId } while an undo toast is up
@@ -255,121 +243,216 @@ async function refresh(force = false) {
 }
 
 // ---------- shell ----------
+const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+const CHORE_ICON = { ryksuga: "i-robot", "uppthvottur-inn": "i-dish", "uppthvottur-ut": "i-plate", "thvottavel-inn": "i-wash", "thurrkari-inn": "i-dry", "thurrkari-ut": "i-shirt" };
+const icon = (id, cls = "ico") => svg("svg", { class: cls, "aria-hidden": "true" }, svg("use", { href: `#${id}` }));
+
+// "4 klst 10 mín" as nodes with the units in <small> (display-font numbers).
+function durNodes(min) {
+  const t = Math.max(0, Math.round(min));
+  if (t < 60) return [String(t), el("small", {}, "mín")];
+  const h = Math.floor(t / 60);
+  return t % 60 ? [String(h), el("small", {}, "klst"), String(t % 60), el("small", {}, "mín")] : [String(h), el("small", {}, "klst")];
+}
+// Live total in display style; tick() refreshes it while a clock runs.
+function liveDur(id, base, fromKey, tag = "span", attrs = {}) {
+  const f = runFrom(id, fromKey);
+  return el(tag, { ...attrs, "data-base": base, "data-from": f == null ? null : new Date(f).toISOString(), "data-fmt": "parts" }, durNodes(base + runningSince(id, fromKey)));
+}
+
 function render() {
   const t = tab();
   document.querySelectorAll(".tabs a").forEach((a) => (a.dataset.tab === t ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
   document.body.classList.toggle("on-saga", t === "saga");
   renderHeader(t);
   $view.replaceChildren(...[S.loaded ? { klukka: viewClock, saga: viewHistory, tolfraedi: viewStats }[t]() : skeleton()].flat());
+  tick();
 }
 
 function renderHeader(t) {
-  if (t !== "klukka") return $top.replaceChildren(el("h1", { class: "title" }, t === "saga" ? "Saga" : "Tölfræði"));
-  $top.replaceChildren(
-    el("div", { class: "brand" }, el("img", { src: "/icon.svg", alt: "", width: 32, height: 32 }), "Snurfusa"),
-    S.people.length ? meSwitch() : null,
-  );
-}
-function meSwitch() {
-  return el(
-    "div",
-    { class: "seg", role: "group", "aria-label": "Hver ert þú?" },
-    S.people.map((p) => el("button", { "aria-pressed": String(S.me === p.id), onclick: () => setMe(p.id) }, dot(p.id), p.name)),
-  );
+  const days = S.stats?.streak?.days ?? 0;
+  const streakChip = days > 0 && el("span", { class: "streak" }, icon("i-flame"), days === 1 ? "1 dags röð" : `${days} daga röð`);
+  if (t !== "klukka") return $top.replaceChildren(el("h1", { class: "title" }, t === "saga" ? "Saga" : "Tölfræði"), streakChip || "");
+  $top.replaceChildren(el("img", { class: "mark", src: "/icon.svg", alt: "" }), el("b", {}, "Snurfusa"), streakChip || "");
 }
 function setMe(id) {
   S.me = id;
   localStorage.setItem("snurfusa.me", String(id));
   render();
 }
-const skeleton = () => [el("div", { class: "skel", style: "height:230px" }), el("div", { class: "skel", style: "height:68px" }), el("div", { class: "skel", style: "height:204px" })];
+const skeleton = () => [el("div", { class: "skel", style: "height:150px" }), el("div", { class: "skel", style: "height:252px" }), el("div", { class: "skel", style: "height:208px" })];
 
 // ---------- sheets ----------
 const closeSheet = () => $sheet.replaceChildren();
 function openSheet(children, { dismiss = true } = {}) {
   $sheet.replaceChildren(
-    el("div", { class: "backdrop", onclick: dismiss ? closeSheet : null }),
+    el("div", { class: "scrim", onclick: dismiss ? closeSheet : null }),
     el("div", { class: "sheet", role: "dialog", "aria-modal": "true" }, el("div", { class: "handle" }), children),
   );
 }
 function pickMe() {
   if ($sheet.querySelector(".pick")) return;
-  openSheet(
-    [el("h3", {}, "Hver ert þú?"), S.people.map((p) => el("button", { class: `pick ${pc(p.id)}`, onclick: () => (setMe(p.id), closeSheet()) }, p.name))],
-    { dismiss: false },
+  openSheet([el("h3", {}, "Hver ert þú?"), S.people.map((p) => el("button", { class: `pick ${pc(p.id)}`, onclick: () => (setMe(p.id), closeSheet()) }, p.name))], { dismiss: false });
+}
+
+// ---------- shared: totals, scoreboard, lead line ----------
+const daysBetween = (a, b) => Math.round((keyDate(b) - keyDate(a)) / 864e5);
+function totals(period) {
+  const s = S.stats;
+  const src = period === "month" ? s.thisMonth.minutes : s.thisWeek.minutes;
+  const from = period === "month" ? `${s.thisMonth.month}-01` : s.thisWeek.from;
+  return S.people.map((p) => ({ id: p.id, name: p.name, base: src[p.id] ?? 0, from, min: (src[p.id] ?? 0) + runningSince(p.id, from) }));
+}
+function leaderOf(rows) {
+  if (rows.length < 2) return null;
+  const d = Math.round(rows[0].min) - Math.round(rows[1].min);
+  return d === 0 ? null : d > 0 ? rows[0] : rows[1];
+}
+function leadLine(rows, period) {
+  const lead = leaderOf(rows);
+  const diff = rows.length === 2 ? Math.abs(Math.round(rows[0].min) - Math.round(rows[1].min)) : 0;
+  if (period === "month") {
+    return el("p", { class: "lead" }, lead ? [el("b", {}, lead.name), " leiðir mánuðinn með ", el("b", {}, fmtDur(diff))] : "Jafnt í mánuðinum");
+  }
+  const left = 6 - daysBetween(S.stats.thisWeek.from, S.stats.today);
+  const tail = left <= 0 ? "síðasti dagurinn" : left === 1 ? "1 dagur eftir" : `${left} dagar eftir`;
+  const total = rows.reduce((n, r) => n + r.min, 0);
+  if (Math.round(total) === 0) return el("p", { class: "lead" }, `Vikan er rétt að byrja · ${tail}`);
+  if (!lead) return el("p", { class: "lead" }, `Jafnt í vikunni · ${tail}`);
+  return el("p", { class: "lead" }, el("b", {}, lead.name), " leiðir vikuna með ", el("b", {}, fmtDur(diff)), ` · ${tail}`);
+}
+
+let prevLeader;
+function board(period, { small = false } = {}) {
+  const rows = totals(period);
+  const [a, b] = [rows[0]?.min ?? 0, rows[1]?.min ?? 0];
+  const share = a + b > 0 ? Math.min(0.6, Math.max(0.4, a / (a + b))) : 0.5;
+  const w1 = +(share * 100).toFixed(2);
+  const lead = leaderOf(rows);
+  const me = S.me || 1;
+  // Crown hops when the lead changes (Klukka board only).
+  const hop = !small && prevLeader !== undefined && lead && prevLeader !== lead.id;
+  if (!small) prevLeader = lead?.id ?? null;
+  const halves = rows.map((r, i) => {
+    const mine = r.id === me;
+    const run = runOf(r.id);
+    const kids = [
+      !small && el("button", { class: "sel", "aria-pressed": String(mine), "aria-label": `Velja ${r.name}`, onclick: () => setMe(r.id) }),
+      el("div", { class: "name" }, lead?.id === r.id && icon("i-crown", `crown${hop ? " hop" : ""}`), el("span", {}, r.name)),
+      liveDur(r.id, r.base, r.from, "div", { class: "score num" }),
+    ];
+    if (!small) {
+      let r2;
+      if (mine) r2 = el("span", { class: "st" }, run ? [el("span", { class: "live" }), "í gangi"] : "í pásu");
+      else {
+        const busy = S.busy.has(`clock:${r.id}`);
+        r2 = run
+          ? el("button", { class: "chip stopc", disabled: busy, "aria-label": `Stoppa klukku: ${r.name}`, onclick: () => guarded(`clock:${r.id}`, () => stop(r.id)) }, el("span", { class: "num", "data-start": run.startedAt }, fmtTimer(now() - Date.parse(run.startedAt))))
+          : el("button", { class: "chip start", disabled: busy, "aria-label": `Byrja klukku: ${r.name}`, onclick: () => guarded(`clock:${r.id}`, () => start(r.id)) }, "Byrja");
+      }
+      kids.push(el("div", { class: "r2" }, r2));
+    }
+    return el("div", { class: `half ${pc(r.id)}${i === 0 ? "" : ""}` }, kids);
+  });
+  const notch = me === rows[0]?.id ? w1 / 2 : w1 + (100 - w1) / 2;
+  return el(
+    "section",
+    { class: `board${small ? " sm" : ""}`, "aria-label": "Staðan þessa viku", style: `--w1:${w1}fr;--w2:${100 - w1}fr;--w1p:${w1}%;--notch:${notch}%` },
+    el("div", { class: "halves" }, halves),
+    el("div", { class: "vs" }, "vs"),
+    el("span", { class: "mid", title: "jafnt" }),
+    !small && el("span", { class: `notch ${pc(me)}` }),
   );
 }
 
 // ---------- Klukka ----------
 function viewClock() {
   const me = S.me || 1;
-  const today = S.stats.today;
-  const todayMin = (id) => S.stats.days.at(-1)?.minutes[id] ?? 0;
+  const rows = totals("week");
   const mins = [...new Set(S.chores.map((c) => c.minutes))];
   return [
-    bigCard(me, todayMin(me), today),
-    smallCard(other(), todayMin(other()), today),
-    el("h2", {}, el("span", {}, "Bónus fyrir ", el("b", {}, person(me).name)), el("span", {}, mins.length === 1 ? `+${mins[0]} mín hver` : "")),
+    board("week"),
+    leadLine(rows, "week"),
+    stage(me),
+    el("h2", {}, el("span", {}, `Bónus fyrir ${person(me).name}`), el("span", {}, mins.length === 1 ? `+${mins[0]} mín hver` : "")),
+    el("div", { class: `bonus ${pc(me)}` }, S.chores.map(bonusTile)),
+  ];
+}
+
+const C = 578.05; // ring circumference (r = 92)
+function ringSvg(run) {
+  const secs = run ? Math.max(0, (now() - Date.parse(run.startedAt)) / 1000) : 0;
+  const delay = `animation-delay:-${(secs % 60).toFixed(2)}s`;
+  const sparkle = svg(
+    "g",
+    { class: "tick" },
+    svg("path", { d: "M106 -7.85Q110.37 9.63 127.85 14Q110.37 18.37 106 35.85Q101.63 18.37 84.15 14Q101.63 9.63 106 -7.85Z", fill: "var(--tint)" }),
+    svg("path", { d: "M106 -2.15Q108.58 11.42 122.15 14Q108.58 16.58 106 30.15Q103.42 16.58 89.85 14Q103.42 11.42 106 -2.15Z", fill: "#ffc233" }),
+  );
+  return svg(
+    "svg",
+    { viewBox: "0 0 212 212", width: 212, height: 212, "aria-hidden": "true", overflow: "visible" },
+    svg("circle", { cx: 106, cy: 106, r: 92, fill: "none", stroke: "var(--surface)", "stroke-width": 19 }),
+    svg("circle", { cx: 106, cy: 106, r: 75.5, fill: "none", stroke: "var(--line)", "stroke-width": 5, "stroke-dasharray": "2 5.906", transform: "rotate(-90.6 106 106)" }),
+    run && svg("circle", { class: "arc", cx: 106, cy: 106, r: 92, fill: "none", stroke: "var(--ring)", "stroke-width": 19, "stroke-linecap": "round", "stroke-dasharray": C, "stroke-dashoffset": C, transform: "rotate(-90 106 106)", style: delay, "data-lap": run.startedAt }),
+    run ? svg("g", { class: "spin", style: delay, "data-spin": run.startedAt }, sparkle) : sparkle,
+  );
+}
+
+function stage(id) {
+  const run = runOf(id);
+  const ms = run ? now() - Date.parse(run.startedAt) : 0;
+  const busy = S.busy.has(`clock:${id}`);
+  const go = () => guarded(`clock:${id}`, () => (run ? stop(id) : start(id)));
+  return el(
+    "section",
+    { class: `stage ${pc(id)}` },
     el(
       "div",
-      { class: `bonus ${pc(me)}` },
-      S.chores.map((c) =>
-        el("button", { disabled: S.busy.has(`bonus:${c.id}`), onclick: () => guarded(`bonus:${c.id}`, () => addBonus(c), 600) }, c.name, el("span", { class: "plus" }, `+${c.minutes}`)),
+      { class: "dial" },
+      ringSvg(run),
+      el(
+        "div",
+        { class: "in" },
+        el("div", { class: `t num${run ? "" : " idle"}${ms >= 3600e3 ? " long" : ""}`, "data-start": run?.startedAt }, run ? fmtTimer(ms) : "0:00"),
+        el("div", { class: "c" }, run && [el("span", { class: "live" }), `síðan ${hhmm(run.startedAt)}`]),
       ),
     ),
-    ...weekStrip(),
-  ];
-}
-
-function clockButton(id, running) {
-  const busy = S.busy.has(`clock:${id}`);
-  const go = () => guarded(`clock:${id}`, () => (running ? stop(id) : start(id)));
-  return el("button", { class: `btn ${running ? "btn-stop" : "btn-start"}`, disabled: busy, onclick: go }, running ? "Stoppa" : "Byrja");
-}
-
-function bigCard(id, todayBase, today) {
-  const r = runOf(id);
-  return el(
-    "section",
-    { class: `card me ${pc(id)} ${r ? "running" : "idle"}` },
-    el("div", { class: "row" }, el("div", { class: "who" }, dot(id), person(id).name), r && el("div", { class: "status" }, el("span", { class: "pulse" }), `Í gangi síðan ${hhmm(r.startedAt)}`)),
-    el("div", { class: "timer", "data-start": r?.startedAt }, r ? fmtTimer(now() - Date.parse(r.startedAt)) : "0:00"),
-    clockButton(id, r),
-    el("div", { class: "row cap" }, el("span", {}, "Í dag"), liveTotal(id, todayBase, today, { class: "num" })),
-  );
-}
-
-function smallCard(id, todayBase, today) {
-  const r = runOf(id);
-  return el(
-    "section",
-    { class: `card other ${pc(id)} ${r ? "running" : "idle"}` },
-    el("div", { class: "grow" }, el("div", { class: "who" }, dot(id), person(id).name), el("div", { class: "cap num" }, "Í dag ", liveTotal(id, todayBase, today))),
-    el("div", { class: "t", "data-start": r?.startedAt }, r ? fmtTimer(now() - Date.parse(r.startedAt)) : "0:00"),
-    clockButton(id, r),
-  );
-}
-
-function weekStrip() {
-  const from = S.stats.thisWeek.from;
-  const rows = S.people.map((p) => ({ id: p.id, name: p.name, base: S.stats.thisWeek.minutes[p.id] ?? 0 }));
-  rows.forEach((r) => (r.min = r.base + runningSince(r.id, from)));
-  const max = Math.max(...rows.map((r) => r.min));
-  const head = el("h2", {}, el("span", {}, "Þessi vika"), el("span", {}, max > 0 && rows.length === 2 ? lead(rows[0], rows[1]) : ""));
-  const go = () => (location.hash = "#tolfraedi");
-  if (!(max > 0)) return [head, el("button", { class: "card week", onclick: go }, el("span", { class: "note" }, "Ekkert skráð í þessari viku."))];
-  return [
-    head,
     el(
-      "button",
-      { class: "card week", onclick: go, "aria-label": `Þessi vika: ${rows.map((r) => `${r.name} ${fmtDur(r.min)}`).join(", ")}` },
-      rows.map((r) => [
-        el("span", {}, r.name),
-        el("div", { class: pc(r.id) }, r.min > 0 && el("div", { class: "bar", style: `width:${(r.min / max) * 100}%` })),
-        liveTotal(r.id, r.base, from, { class: "v" }),
-      ]),
+      "div",
+      { class: "side" },
+      el("div", { class: "who" }, person(id).name),
+      el("div", { class: "cap" }, "Í dag", liveDur(id, S.stats.days.at(-1)?.minutes[id] ?? 0, S.stats.today, "b", { class: "num" })),
+      el("button", { class: `main-btn ${run ? "halt" : "go"}`, disabled: busy, onclick: go }, run ? "Stoppa" : "Byrja"),
     ),
-  ];
+  );
+}
+
+function twoLines(label) {
+  const w = label.split(" ");
+  return w.length < 2 ? label : [w.slice(0, -1).join(" "), el("br"), w.at(-1)];
+}
+function bonusTile(c) {
+  const popping = S.pop?.chore === c.id;
+  const burst = [
+    [-16, -14, 18],
+    [16, -18, 14],
+    [18, 12, 20],
+    [-14, 16, 12],
+  ].map(([dx, dy, size], i) => {
+    const s = icon("i-spark");
+    s.setAttribute("style", `left:${50 + dx}%;top:${50 + dy}%;width:${size}px;height:${size}px;--dx:${dx}px;--dy:${dy}px;animation-delay:${i * 60}ms`);
+    return s;
+  });
+  return el(
+    "button",
+    { class: popping ? "hit" : null, disabled: S.busy.has(`bonus:${c.id}`), onclick: () => guarded(`bonus:${c.id}`, () => addBonus(c), 600) },
+    icon(CHORE_ICON[c.id] || "i-spark"),
+    el("span", {}, twoLines(c.name)),
+    el("span", { class: "p5" }, `+${c.minutes}`),
+    popping && el("span", { class: "burst" }, burst),
+    popping && el("span", { class: "fly" }, `+${c.minutes} mín!`),
+  );
 }
 
 // ---------- actions ----------
@@ -390,7 +473,7 @@ const stop = (id) =>
       if (err.status === 409) return toast("Klukkan var þegar stöðvuð.", { soft: true });
       throw err;
     }
-    if (r.tooShort) return toast("Of stutt, ekki skráð");
+    if (r.tooShort) return toast("Of stutt til að skrá.");
     const e = r.entry;
     // Undo deletes the entry and restarts the clock from its original start.
     toast(`Skráð: ${fmtDur(e.minutes)} · ${person(id).name}`, {
@@ -400,10 +483,14 @@ const stop = (id) =>
     if (e.minutes > LONG_CLOCK_MIN) editSheet(e, `Klukkan gekk í ${fmtDur(e.minutes)}. Stemmir það?`);
   });
 
+let popTimer;
 function addBonus(c) {
   const id = S.me || 1;
   return write(async () => {
     const e = await api("POST", "entries", { personId: id, chore: c.id });
+    clearTimeout(popTimer);
+    S.pop = { chore: c.id };
+    popTimer = setTimeout(() => ((S.pop = null), render()), 900);
     toast(`+${c.minutes} mín · ${c.name} · ${person(id).name}`, {
       action: () => write(async () => (await api("DELETE", `entries/${e.id}`), toast("Afturkallað"))),
     });
@@ -415,33 +502,46 @@ function viewHistory() {
   const out = [
     el(
       "div",
-      { class: "chips", role: "group", "aria-label": "Sía" },
-      [{ id: 0, name: "Allir" }, ...S.people].map((p) =>
-        el("button", { "aria-pressed": String(S.filter === p.id), onclick: () => setFilter(p.id) }, p.id ? dot(p.id) : null, p.name),
-      ),
+      { class: "fil", role: "group", "aria-label": "Sía" },
+      [{ id: 0, name: "Allir" }, ...S.people].map((p) => el("button", { class: p.id ? pc(p.id) : null, "aria-pressed": String(S.filter === p.id), onclick: () => setFilter(p.id) }, p.id ? dot(p.id) : null, p.name)),
     ),
   ];
-  if (!S.entries.length) {
-    out.push(
-      S.filter
-        ? el("p", { class: "empty muted" }, "Engar færslur.")
-        : el("div", { class: "empty" }, el("p", {}, "Engar færslur enn."), el("p", { class: "cap" }, "Byrjaðu klukkuna eða ýttu á bónus.")),
-    );
-  }
-  const days = new Map();
+  const today = S.stats.today;
+  let days = new Map();
   for (const e of S.entries) {
     const k = dayKey(e.start);
     if (!days.has(k)) days.set(k, []);
     days.get(k).push(e);
   }
+  // Running clocks go first in "Í dag".
+  const running = S.running.filter((r) => !S.filter || r.personId === S.filter);
+  if (running.length && !days.has(today)) days = new Map([[today, []], ...days]);
+  if (!days.size) {
+    out.push(
+      S.filter ? el("div", { class: "empty" }, el("p", {}, "Engar færslur.")) : el("div", { class: "empty" }, el("p", {}, "Engar færslur enn."), el("p", {}, "Byrjaðu klukkuna eða ýttu á bónus.")),
+    );
+  }
   for (const [k, list] of days) {
     const who = S.filter ? [person(S.filter)] : S.people;
-    const totals = who.map((p) => `${p.name} ${fmtDur(list.filter((e) => e.personId === p.id).reduce((n, e) => n + e.minutes, 0))}`).join(" · ");
-    out.push(el("div", { class: "day-h" }, el("span", {}, dayHeader(k)), el("span", { class: "num" }, totals)));
-    out.push(el("ul", { class: "list" }, list.map(entryRow)));
+    const totalsText = who
+      .map((p) => {
+        let m = list.filter((e) => e.personId === p.id).reduce((n, e) => n + e.minutes, 0);
+        if (k === today) m += runningSince(p.id, today);
+        return `${p.name} ${fmtDur(m)}`;
+      })
+      .join(" · ");
+    out.push(el("div", { class: "day" }, el("b", {}, dayHeader(k).toUpperCase()), el("span", { class: "num" }, totalsText)));
+    const rows = [...(k === today ? running.map(runningRow) : []), ...list.map(entryRow)];
+    out.push(el("ul", { class: "list" }, rows));
   }
-  if (S.more) out.push(el("button", { class: "btn-secondary", onclick: () => loadOlder().catch(() => ($banner.hidden = false)) }, "Sýna eldri"));
-  out.push(el("div", { style: "text-align:center" }, el("button", { class: "link", onclick: namesSheet }, "Breyta nöfnum")));
+  out.push(
+    el(
+      "div",
+      { class: "foot" },
+      S.more ? el("button", { class: "more", onclick: () => loadOlder().catch(() => ($banner.hidden = false)) }, "Sýna eldri") : el("span"),
+      el("button", { class: "more", onclick: namesSheet }, "Breyta nöfnum"),
+    ),
+  );
   return out;
 }
 async function setFilter(id) {
@@ -452,6 +552,21 @@ async function setFilter(id) {
 }
 const kindName = (e) => (e.kind === "timer" ? "Skeiðklukka" : e.kind === "bonus" ? "Bónus" : "Handvirk færsla");
 const entryTitle = (e) => e.choreName || (e.kind === "timer" ? "Skeiðklukka" : e.note || kindName(e));
+const badge = (e) => icon(e.chore ? CHORE_ICON[e.chore] || "i-spark" : "i-clock");
+
+function runningRow(r) {
+  return el(
+    "li",
+    {},
+    el(
+      "button",
+      { class: `rowi run ${pc(r.personId)}`, onclick: () => (location.hash = "#klukka") },
+      el("span", { class: "bdg" }, icon("i-clock")),
+      el("div", { class: "grow" }, el("div", { class: "tt" }, "Skeiðklukka"), el("div", { class: "sub" }, dot(r.personId), `${person(r.personId).name} · í gangi síðan ${hhmm(r.startedAt)}`)),
+      el("span", { class: "dur" }, el("span", { class: "live" }), el("span", { "data-start": r.startedAt }, fmtTimer(now() - Date.parse(r.startedAt)))),
+    ),
+  );
+}
 function entryRow(e) {
   const when = e.kind === "bonus" ? hhmm(e.start) : `${hhmm(e.start)}–${hhmm(e.end)}`;
   const sub = [person(e.personId).name, when, e.note && e.note !== entryTitle(e) ? e.note : null].filter(Boolean).join(" · ");
@@ -460,24 +575,27 @@ function entryRow(e) {
     {},
     el(
       "button",
-      { class: `entry ${pc(e.personId)}`, onclick: () => editSheet(e) },
-      dot(e.personId),
-      el("div", { class: "grow" }, el("div", { class: "tt" }, entryTitle(e)), el("div", { class: "cap" }, sub)),
-      el("span", { class: "d" }, fmtDur(e.minutes)),
+      { class: `rowi ${pc(e.personId)}`, onclick: () => editSheet(e) },
+      el("span", { class: "bdg" }, badge(e)),
+      el("div", { class: "grow" }, el("div", { class: "tt" }, entryTitle(e)), el("div", { class: "sub" }, dot(e.personId), sub)),
+      el("span", { class: "dur" }, durNodes(e.minutes)),
     ),
   );
 }
 
 function editSheet(e, hint) {
   let who = e.personId;
-  const date = el("input", { type: "date", value: e.start.slice(0, 10), "aria-label": "Dagur" });
-  const time = el("input", { type: "time", value: e.start.slice(11, 16), "aria-label": "Byrjaði kl." });
+  const dateText = (k) => `${dayLong(k)} ${k.slice(0, 4)}`;
+  const dateShown = el("span", {}, dateText(e.start.slice(0, 10)));
+  const timeShown = el("span", { class: "num" }, e.start.slice(11, 16));
+  const date = el("input", { type: "date", value: e.start.slice(0, 10), "aria-label": "Dagur", onchange: () => date.value && (dateShown.textContent = dateText(date.value)) });
+  const time = el("input", { type: "time", value: e.start.slice(11, 16), "aria-label": "Byrjaði kl.", onchange: () => (timeShown.textContent = time.value) });
   const mins = el("input", { type: "text", inputmode: "numeric", value: Math.round(e.minutes), "aria-label": "Lengd í mínútum" });
   const err = el("p", { class: "err", role: "alert" });
   const step = (d) => (mins.value = Math.min(600, Math.max(1, (parseInt(mins.value, 10) || 0) + d)));
-  const whoSeg = el("div", { class: "seg", role: "group", "aria-label": "Hver" });
+  const whoPk = el("div", { class: "pk", role: "group", "aria-label": "Hver" });
   const drawWho = () =>
-    whoSeg.replaceChildren(...S.people.map((p) => el("button", { "aria-pressed": String(who === p.id), onclick: () => ((who = p.id), drawWho()) }, dot(p.id), p.name)));
+    whoPk.replaceChildren(...S.people.map((p) => el("button", { class: pc(p.id), "aria-pressed": String(who === p.id), onclick: () => ((who = p.id), drawWho()) }, p.name)));
   drawWho();
 
   const save = () => {
@@ -506,47 +624,42 @@ function editSheet(e, hint) {
       toast("Færslu eytt", { action: () => write(async () => (await api("POST", "entries", again), toast("Afturkallað"))) });
     });
   };
-  const actions = el("div", { class: "stack" });
-  const drawActions = () =>
-    actions.replaceChildren(
-      el("button", { class: "btn-save", onclick: save }, "Vista"),
-      el("button", { class: "btn-text", onclick: closeSheet }, "Hætta við"),
-      el("button", { class: "btn-text btn-danger-text", onclick: confirmDel }, "Eyða færslu"),
+  const acts = el("div", { class: "acts" });
+  const drawActs = () =>
+    acts.replaceChildren(
+      el("button", { class: "pri", onclick: save }, "Vista"),
+      el("div", { class: "two" }, el("button", { class: "sec", onclick: closeSheet }, "Hætta við"), el("button", { class: "sec", onclick: confirmDel }, icon("i-trash"), "Eyða færslu")),
     );
   const confirmDel = () =>
-    actions.replaceChildren(
-      el("p", { class: "confirm-q" }, "Eyða þessari færslu?"),
-      el("div", { class: "pair" }, el("button", { class: "btn-secondary", onclick: drawActions }, "Hætta við"), el("button", { class: "btn-danger", onclick: del }, "Eyða")),
-    );
-  drawActions();
+    acts.replaceChildren(el("p", { class: "ask" }, "Eyða þessari færslu?"), el("div", { class: "two" }, el("button", { class: "sec", onclick: drawActs }, "Hætta við"), el("button", { class: "kill", onclick: del }, "Eyða")));
+  drawActs();
 
   openSheet([
     el("h3", {}, "Breyta færslu"),
     hint && el("p", { class: "hint" }, hint),
-    el("div", { class: "field" }, el("span", {}, "Hver"), whoSeg),
-    el("div", { class: "field" }, el("span", {}, "Tegund"), el("span", {}, e.choreName ? `${kindName(e)}: ${e.choreName}` : kindName(e))),
-    el("label", { class: "field" }, el("span", {}, "Dagur"), date),
-    el("label", { class: "field" }, el("span", {}, "Byrjaði kl."), time),
+    el("div", { class: "f" }, el("span", { class: "lb" }, "Hver"), whoPk),
+    el("div", { class: "f" }, el("span", { class: "lb" }, "Tegund"), el("span", { class: "ro" }, e.choreName || kindName(e))),
+    el("div", { class: "f" }, el("span", { class: "lb" }, "Dagur"), el("label", { class: "val" }, dateShown, date)),
+    el("div", { class: "f" }, el("span", { class: "lb" }, "Byrjaði kl."), el("label", { class: "val" }, timeShown, time)),
     el(
       "div",
-      { class: "field" },
-      el("span", {}, "Lengd"),
+      { class: "f" },
+      el("span", { class: "lb" }, "Lengd"),
       el(
         "div",
-        { class: "stepper" },
-        el("button", { onclick: () => step(-5), "aria-label": "5 mínútum minna" }, "−5"),
-        mins,
-        el("span", { class: "cap" }, "mín"),
-        el("button", { onclick: () => step(5), "aria-label": "5 mínútum meira" }, "+5"),
+        { class: "stp" },
+        el("button", { onclick: () => step(-5), "aria-label": "Mínus 5 mínútur" }, "−5"),
+        el("label", {}, mins, el("small", {}, "mín")),
+        el("button", { onclick: () => step(5), "aria-label": "Plús 5 mínútur" }, "+5"),
       ),
     ),
     err,
-    actions,
+    acts,
   ]);
 }
 
 function namesSheet() {
-  const inputs = S.people.map((p) => el("input", { type: "text", maxlength: 12, value: p.name, "aria-label": `Nafn ${p.id}` }));
+  const inputs = S.people.map((p) => el("input", { class: "txt", type: "text", maxlength: 12, value: p.name, "aria-label": `Nafn ${p.id}` }));
   const err = el("p", { class: "err", role: "alert" });
   const save = () => {
     const names = inputs.map((i) => i.value.trim());
@@ -559,105 +672,102 @@ function namesSheet() {
   };
   openSheet([
     el("h3", {}, "Breyta nöfnum"),
-    S.people.map((p, i) => el("label", { class: "field" }, el("span", {}, `Nafn ${i + 1}`), inputs[i])),
+    S.people.map((p, i) => el("label", { class: "f" }, el("span", { class: "lb" }, `Nafn ${i + 1}`), inputs[i])),
     err,
-    el("button", { class: "btn-save", onclick: save }, "Vista"),
-    el("button", { class: "btn-text", onclick: closeSheet }, "Hætta við"),
+    el("div", { class: "acts" }, el("button", { class: "pri", onclick: save }, "Vista"), el("button", { class: "sec", onclick: closeSheet }, "Hætta við")),
   ]);
 }
 
 // ---------- Tölfræði ----------
 function viewStats() {
   const s = S.stats;
-  const src = S.period === "week" ? s.thisWeek.minutes : s.thisMonth.minutes;
-  const rows = S.people.map((p) => ({ id: p.id, name: p.name, min: src[p.id] ?? 0 }));
-  const max = Math.max(1, ...rows.map((r) => r.min));
+  const period = S.period;
+  const rows = totals(period);
   const total = rows.reduce((n, r) => n + r.min, 0);
+  // Completed weeks: all but the current one.
+  const done = s.weeks.slice(0, -1);
+  const winner = (w) => {
+    const [a, b] = S.people.map((p) => Math.round(w.minutes[p.id] ?? 0));
+    return a === b ? null : a > b ? S.people[0] : S.people[1];
+  };
+  const last = done.at(-1) && winner(done.at(-1));
+  const wins = S.people.map((p) => `${p.name} ${done.filter((w) => winner(w)?.id === p.id).length}`).join(" · ");
+  const longest = s.streak?.longest ?? 0;
   return [
     el(
       "div",
-      { class: "seg", role: "group", "aria-label": "Tímabil" },
-      [["week", "Þessi vika"], ["month", "Þessi mánuður"]].map(([k, label]) => el("button", { "aria-pressed": String(S.period === k), onclick: () => ((S.period = k), render()) }, label)),
+      { class: "seg2", role: "group", "aria-label": "Tímabil" },
+      [["week", "Þessi vika"], ["month", "Þessi mánuður"]].map(([k, label]) => el("button", { "aria-pressed": String(period === k), onclick: () => ((S.period = k), render()) }, label)),
     ),
+    board(period, { small: true }),
+    leadLine(rows, period),
     el(
-      "section",
-      { class: "card" },
-      el(
-        "div",
-        { class: "hl" },
-        rows.map((r) => [
-          el("div", { class: "who" }, dot(r.id), r.name),
-          el("div", { class: pc(r.id) }, r.min > 0 && el("div", { class: "bar", style: `width:${(r.min / max) * 100}%` })),
-          el("div", { class: "v" }, fmtDur(r.min)),
-        ]),
-      ),
-      rows.length === 2 && el("p", { class: "lead" }, lead(rows[0], rows[1], ".")),
-      el("p", { class: "cap" }, `Samtals ${fmtDur(total)}`),
+      "div",
+      { class: "meta" },
+      el("div", {}, period === "week" ? "Samtals í vikunni" : "Samtals í mánuðinum", el("b", { class: "num" }, fmtDur(total))),
+      el("div", {}, "Snurfumeistari síðustu viku", el("b", {}, last ? [icon("i-crown", "crown"), last.name] : "Jafntefli")),
+      el("div", {}, `Vikur unnar (síðustu ${done.length})`, el("b", { class: "num" }, wins)),
+      el("div", {}, "Lengsta röð", el("b", {}, icon("i-flame"), longest === 1 ? "1 dagur" : `${longest} dagar`)),
     ),
-    el("h2", {}, el("span", {}, "Á dag, síðustu 14 dagar")),
     chartCard("day"),
-    el("h2", {}, el("span", {}, "Á viku, síðustu 12 vikur")),
     chartCard("week"),
   ];
 }
 
-// Grouped bars per slot: person 1 left, person 2 right (design.md §6).
+// Grouped bars, person 1 left, person 2 right (design §5). Running time counts in.
 function chartCard(kind) {
   const s = S.stats;
   const daily = kind === "day";
-  const data = daily ? s.days.map((d) => ({ key: d.date, m: d.minutes })) : s.weeks.map((w) => ({ key: w.week, m: w.minutes }));
-  const slot = daily ? 23 : 27;
-  const bw = daily ? 9 : 11;
-  const W = data.length * slot;
-  const PT = 14; // room for the top gridline label
-  const PH = 160;
-  const base = PT + PH;
-  const H = base + 30;
-  const sel = S.sel[kind] ?? data.length - 1;
-  const label = (d) => (daily ? dayLong(d.key) : `Vika ${isoWeek(d.key)}`);
-  const line = (d) => `${label(d)}: ${S.people.map((p) => `${p.name} ${fmtDur(d.m[p.id] ?? 0)}`).join(" · ")}`;
+  const src = daily ? s.days.map((d) => ({ key: d.date, m: { ...d.minutes } })) : s.weeks.map((w) => ({ key: w.week, m: { ...w.minutes } }));
+  for (const p of S.people) src.at(-1).m[p.id] = (src.at(-1).m[p.id] ?? 0) + runningSince(p.id, daily ? s.today : s.thisWeek.from);
+  const n = src.length;
+  const W = 330, G = 34, PW = W - G, PT = 10, PH = 150, base = PT + PH, H = base + 34;
+  const slot = PW / n;
+  const bw = daily ? 7 : 9;
+  const sel = S.sel[kind] ?? n - 1;
+  const val = (d, p) => d.m[p.id] ?? 0;
+  const line = (d) => `${daily ? dayLong(d.key) : `Vika ${isoWeek(d.key)}`} · ${S.people.map((p) => `${p.name} ${fmtDur(val(d, p))}`).join(" · ")}`;
 
-  const maxMin = Math.max(0, ...data.flatMap((d) => S.people.map((p) => d.m[p.id] ?? 0)));
-  let topH = Math.max(1, Math.ceil(maxMin / 60));
-  const step = topH > 4 ? 2 : 1;
-  topH = Math.ceil(topH / step) * step;
+  const maxMin = Math.max(0, ...src.flatMap((d) => S.people.map((p) => val(d, p))));
+  // 1 h a line per day and 2 h per week, coarser when a big day would crowd the axis (at most 5 lines).
+  const step = [daily ? 1 : 2, 2, 4, 6, 12, 24, 48].find((s) => maxMin / 60 / s <= 5) ?? Math.ceil(maxMin / 60 / 5 / 24) * 24;
+  const topH = Math.max(step, Math.ceil(maxMin / 60 / step) * step);
   const y = (min) => base - (min / (topH * 60)) * PH;
 
-  const totals = S.people.map((p) => `${p.name} ${fmtDur(data.reduce((n, d) => n + (d.m[p.id] ?? 0), 0))}`).join(", ");
+  const totalsText = S.people.map((p) => `${p.name} ${fmtDur(src.reduce((t, d) => t + val(d, p), 0))}`).join(", ");
   const title = daily ? "Á dag, síðustu 14 dagar" : "Á viku, síðustu 12 vikur";
-  const root = svg("svg", { class: "chart", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${title}. Samtals: ${totals}` });
-  root.append(svg("rect", { class: "sel", x: sel * slot, y: PT, width: slot, height: PH }));
+  const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${title}. Samtals: ${totalsText}` });
+  root.append(svg("rect", { class: "band", x: G + sel * slot, y: PT, width: slot, height: PH }));
   for (let h = step; h <= topH; h += step) {
-    root.append(svg("line", { class: "grid", x1: 0, x2: W, y1: y(h * 60), y2: y(h * 60) }), svg("text", { x: 0, y: y(h * 60) - 3 }, `${h} klst`));
+    root.append(svg("line", { class: "grid", x1: G, x2: W, y1: y(h * 60), y2: y(h * 60) }), svg("text", { x: G - 4, y: y(h * 60) + 3.5, "text-anchor": "end" }, `${h} klst`));
   }
   const current = daily ? s.today : s.thisWeek.from;
-  data.forEach((d, i) => {
-    const x0 = i * slot + (slot - (2 * bw + 2)) / 2;
+  src.forEach((d, i) => {
+    const x0 = G + i * slot + (slot - (2 * bw + 2)) / 2;
     S.people.forEach((p, j) => {
-      const v = d.m[p.id] ?? 0;
+      const v = val(d, p);
       if (v <= 0) return;
       const x = x0 + j * (bw + 2);
       const top = y(v);
       const r = Math.min(3, (base - top) / 2, bw / 2);
       root.append(svg("path", { class: `b ${pc(p.id)}`, d: `M${x} ${base}V${top + r}Q${x} ${top} ${x + r} ${top}H${x + bw - r}Q${x + bw} ${top} ${x + bw} ${top + r}V${base}Z` }));
     });
-    const cx = i * slot + slot / 2;
+    const cx = G + i * slot + slot / 2;
     const dt = keyDate(d.key);
-    root.append(svg("text", { x: cx, y: base + 13, "text-anchor": "middle", class: d.key === current ? "now" : null }, daily ? WL[dt.getUTCDay()] : String(isoWeek(d.key))));
-    if (daily && dt.getUTCDay() === 1) root.append(svg("text", { x: cx, y: base + 26, "text-anchor": "middle" }, `${dt.getUTCDate()}.${dt.getUTCMonth() + 1}.`));
+    root.append(svg("text", { class: `x${d.key === current ? " now" : ""}`, x: cx, y: base + 14, "text-anchor": "middle" }, daily ? WL[dt.getUTCDay()] : String(isoWeek(d.key))));
+    if (daily && dt.getUTCDay() === 1) root.append(svg("text", { x: cx, y: base + 28, "text-anchor": "middle" }, `${dt.getUTCDate()}.${dt.getUTCMonth() + 1}.`));
+    if (!daily && i === 0) root.append(svg("text", { x: cx, y: base + 28, "text-anchor": "middle" }, "vika"));
   });
-  if (!daily) root.append(svg("text", { x: 0, y: base + 26 }, "Vika"));
-  root.append(svg("line", { class: "base", x1: 0, x2: W, y1: base, y2: base }));
-  if (maxMin === 0) root.append(svg("text", { x: W / 2, y: PT + PH / 2, "text-anchor": "middle" }, "Ekkert að sýna enn."));
-  data.forEach((d, i) =>
-    root.append(svg("rect", { class: "hit", x: i * slot, y: 0, width: slot, height: H, onclick: () => ((S.sel[kind] = i), render()) }, svg("title", {}, line(d)))),
-  );
+  root.append(svg("line", { class: "base", x1: G, x2: W, y1: base, y2: base }));
+  if (maxMin === 0) root.append(svg("text", { x: G + PW / 2, y: PT + PH / 2, "text-anchor": "middle" }, "Ekkert að sýna enn."));
+  src.forEach((d, i) => root.append(svg("rect", { class: "hit", x: G + i * slot, y: 0, width: slot, height: H, onclick: () => ((S.sel[kind] = i), render()) }, svg("title", {}, line(d)))));
 
   return el(
     "section",
-    { class: "card" },
-    el("div", { class: "legend" }, S.people.map((p) => el("span", {}, dot(p.id), p.name))),
-    el("p", { class: "readout", "aria-live": "polite" }, line(data[sel])),
+    { class: "chart" },
+    el("h2", {}, el("span", {}, daily ? "Á dag" : "Á viku"), el("span", {}, daily ? "síðustu 14 dagar" : "síðustu 12 vikur")),
+    el("div", { class: "lg" }, S.people.map((p) => el("span", {}, dot(p.id), p.name))),
+    el("p", { class: "ro", "aria-live": "polite" }, line(src[sel])),
     root,
     el(
       "details",
@@ -670,10 +780,10 @@ function chartCard(kind) {
         el(
           "tbody",
           {},
-          data
+          src
             .slice()
             .reverse()
-            .map((d) => el("tr", {}, el("td", {}, daily ? dayLong(d.key) : `${isoWeek(d.key)} (${dayLong(d.key)})`), S.people.map((p) => el("td", {}, fmtDur(d.m[p.id] ?? 0))))),
+            .map((d) => el("tr", {}, el("td", {}, daily ? dayLong(d.key) : `${isoWeek(d.key)} (${dayLong(d.key)})`), S.people.map((p) => el("td", {}, fmtDur(val(d, p)))))),
         ),
       ),
     ),
@@ -683,8 +793,43 @@ function chartCard(kind) {
 // ---------- loop ----------
 function tick() {
   const t = now();
-  document.querySelectorAll("[data-start]").forEach((n) => (n.textContent = fmtTimer(t - Date.parse(n.dataset.start))));
-  document.querySelectorAll("[data-from]").forEach((n) => (n.textContent = fmtDur(Number(n.dataset.base) + (t - Date.parse(n.dataset.from)) / 60000)));
+  document.querySelectorAll("[data-start]").forEach((n) => {
+    const ms = t - Date.parse(n.dataset.start);
+    n.textContent = fmtTimer(ms);
+    if (n.classList.contains("t")) n.classList.toggle("long", ms >= 3600e3);
+  });
+  document.querySelectorAll("[data-from]").forEach((n) => {
+    const v = Number(n.dataset.base) + (t - Date.parse(n.dataset.from)) / 60000;
+    if (n.dataset.fmt === "parts") n.replaceChildren(...durNodes(v));
+    else n.textContent = fmtDur(v);
+  });
+  // Reduced motion: no lap animation; the arc and sparkle step once a second.
+  if (reduced.matches) {
+    document.querySelectorAll("[data-lap]").forEach((n) => {
+      const f = (((t - Date.parse(n.dataset.lap)) / 1000) % 60) / 60;
+      n.style.strokeDashoffset = String(C * (1 - f));
+    });
+    document.querySelectorAll("[data-spin]").forEach((n) => {
+      const f = (((t - Date.parse(n.dataset.spin)) / 1000) % 60) / 60;
+      n.style.transform = `rotate(${f * 360}deg)`;
+    });
+  }
+  fitScores();
+}
+// A narrow half (down to 40 %) can't hold "31 klst 19 mín" at full size: shrink until it fits.
+function fitScores() {
+  document.querySelectorAll(".half .score").forEach((n) => {
+    n.style.fontSize = "";
+    const cs = getComputedStyle(n);
+    const room = n.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    const r = document.createRange();
+    r.selectNodeContents(n);
+    for (let i = 0; i < 3; i++) {
+      const used = r.getBoundingClientRect().width;
+      if (used <= room) break;
+      n.style.fontSize = `${Math.max(22, Math.floor((parseFloat(getComputedStyle(n).fontSize) * room) / used))}px`;
+    }
+  });
 }
 let poll;
 function startPolling() {
@@ -692,6 +837,7 @@ function startPolling() {
   if (document.visibilityState === "visible") poll = setInterval(refresh, POLL_MS);
 }
 document.addEventListener("visibilitychange", () => {
+  // Re-render on return so the ring laps re-sync to the clock.
   if (document.visibilityState === "visible") refresh(true);
   startPolling();
 });

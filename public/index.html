@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Snurfusa</title>
   <meta name="description" content="Skeiðklukka fyrir tiltekt heimilisins">
-  <meta name="theme-color" content="#f6f4ee" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#121416" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#fbf6ea" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0d1716" media="(prefers-color-scheme: dark)">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Snurfusa">
@@ -18,15 +18,33 @@
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+  <!-- Icon sprite (design A). Chore icons are keyed by chore id in app.js. -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+    <symbol id="i-robot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/><path d="M8 6.5a7 7 0 0 1 8 0"/></symbol>
+    <symbol id="i-dish" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2.5"/><path d="M4 8h16M8 5.5h.01M9 12v5M12 12v5M15 12v5"/></symbol>
+    <symbol id="i-plate" viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><circle cx="12" cy="13" r="4"/><path d="M12 2v2M7 3l1 1.5M17 3l-1 1.5"/></symbol>
+    <symbol id="i-wash" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2.5"/><circle cx="12" cy="13.5" r="4.5"/><path d="M7.5 6h.01M10.5 6h3"/></symbol>
+    <symbol id="i-dry" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2.5"/><circle cx="12" cy="13.5" r="4.5"/><path d="M9.5 13.5q1.25-2 2.5 0t2.5 0M7.5 6h.01"/></symbol>
+    <symbol id="i-shirt" viewBox="0 0 24 24"><path d="M8 4l-5 3 2 4 2-1v10h10V10l2 1 2-4-5-3a4 4 0 0 1-8 0z"/></symbol>
+    <symbol id="i-crown" viewBox="0 0 24 24"><path d="M3 18h18l1.5-10.5-5.5 4L12 4l-5 7.5-5.5-4z" fill="#ffc233" stroke="var(--crown-ink,#10201e)" stroke-width="1.6" stroke-linejoin="round"/><path d="M4 21h16" stroke="var(--crown-ink,#10201e)" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 1Q13.76 10.24 23 12Q13.76 13.76 12 23Q10.24 13.76 1 12Q10.24 10.24 12 1Z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-flame" viewBox="0 0 24 24"><path d="M12 22c4 0 7-2.8 7-7 0-3-2-5-3-7-.5 2-1.5 3-2.5 3 .5-4-1.5-7-4.5-9 .5 4-4 7-4 13 0 4.2 3 7 7 7z" fill="var(--fl1,#c8500a)" stroke="none"/><path d="M12 22c2 0 3.5-1.5 3.5-3.5 0-2-1.5-3-2-4.5-1 1.5-5 2.5-5 5 0 1.7 1.5 3 3.5 3z" fill="var(--fl2,#ffc233)" stroke="none"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 13.5V9.5M10 3h4"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></symbol>
+    <symbol id="i-bars" viewBox="0 0 24 24"><path d="M5 20V11M12 20V4M19 20v-6"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></symbol>
+  </defs></svg>
+
   <header id="top" class="top"></header>
   <div id="banner" class="banner" role="alert" hidden>Ekkert samband. Reyni aftur…</div>
   <main id="view"></main>
   <div id="toast" class="toast" role="status" hidden></div>
   <div id="sheet-root"></div>
   <nav class="tabs" aria-label="Valmynd">
-    <a href="#klukka" data-tab="klukka"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 13.5V9.5M10 3h4"/></svg>Klukka</a>
-    <a href="#saga" data-tab="saga"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>Saga</a>
-    <a href="#tolfraedi" data-tab="tolfraedi"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V11M12 20V4M19 20v-6"/></svg>Tölfræði</a>
+    <a href="#klukka" data-tab="klukka"><svg class="ico" aria-hidden="true"><use href="#i-clock"/></svg>Klukka</a>
+    <a href="#saga" data-tab="saga"><svg class="ico" aria-hidden="true"><use href="#i-list"/></svg>Saga</a>
+    <a href="#tolfraedi" data-tab="tolfraedi"><svg class="ico" aria-hidden="true"><use href="#i-bars"/></svg>Tölfræði</a>
   </nav>
   <script type="module" src="/app.js"></script>
 </body>

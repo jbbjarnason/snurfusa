@@ -4,7 +4,8 @@
 // D1 in functions/api/[[path]].js, node:sqlite in test/db-node.js.
 // Schema: migrations/*.sql. Times are UTC ISO strings, durations whole seconds.
 import { CHORES } from "./config.js";
-import { aggregate, statsWindowStart } from "./stats.js";
+import { aggregate, statsWindowStart, streak } from "./stats.js";
+import { dayKey } from "./time.js";
 
 const choreById = new Map(CHORES.map((c) => [c.id, c]));
 const round1 = (n) => Math.round(n * 10) / 10;
@@ -149,8 +150,16 @@ export function createStore(db, { now = () => new Date() } = {}) {
 
     async stats() {
       const at = now();
-      const rows = await db.all("SELECT * FROM entries WHERE start >= ? ORDER BY start", [statsWindowStart(at)]);
-      return aggregate(rows.map(entryOut), await this.listPeople(), at);
+      const [rows, people, hours] = await Promise.all([
+        db.all("SELECT * FROM entries WHERE start >= ? ORDER BY start", [statsWindowStart(at)]),
+        this.listPeople(),
+        // Distinct UTC hours with at least a minute logged: small, and enough
+        // to bucket into days in any whole-hour time zone.
+        db.all("SELECT DISTINCT substr(start, 1, 13) AS h FROM entries WHERE seconds >= 60", []),
+      ]);
+      const out = aggregate(rows.map(entryOut), people, at);
+      out.streak = streak(hours.map((r) => dayKey(`${r.h}:00:00Z`)), out.today);
+      return out;
     },
   };
 }

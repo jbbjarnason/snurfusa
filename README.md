@@ -65,7 +65,9 @@ with 400 (validation), 404 (unknown person/entry/path, including `/api` itself),
 Entry: `{ id, personId, kind: "timer"|"bonus"|"manual", chore, choreName, note, start, end, minutes, seconds }`
 (`minutes` to one decimal, `end = start + seconds`; typed minutes 0–1440, notes ≤ 200 chars).
 
-Stats: `{ today, people, thisWeek: {from, minutes: {1: n, 2: n}}, thisMonth: {month, minutes}, days: [{date, minutes}] (14, oldest first), weeks: [{week (Monday), minutes}] (12, oldest first) }`.
+Stats: `{ today, people, thisWeek: {from, minutes: {1: n, 2: n}}, thisMonth: {month, minutes}, days: [{date, minutes}] (14, oldest first), weeks: [{week (Monday), minutes}] (12, oldest first), streak: {days, longest, loggedToday} }`.
+
+`streak` counts days in a row on which anyone logged at least one minute (Reykjavik days). `days` ends today, or yesterday when nothing is logged yet today (`loggedToday: false`); `longest` is the best run ever.
 
 ## Run locally
 

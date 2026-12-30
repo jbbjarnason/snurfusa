@@ -3,6 +3,7 @@ import { beforeEach, describe, test } from "node:test";
 import { handle } from "../src/api.js";
 import { createStore } from "../src/store.js";
 import { openTestDb } from "./db-node.js";
+import { streak } from "../src/stats.js";
 import { addDays, dayKey, mondayOf } from "../src/time.js";
 
 // A store on an in-memory database with a clock the test controls.
@@ -241,4 +242,28 @@ test("health and unknown paths", async () => {
   assert.equal((await call("GET", "/api/")).status, 404);
   assert.equal((await call("GET", "/api/nope")).status, 404);
   assert.equal((await handle(new Request("http://test/index.html"), store)).status, 404);
+});
+
+describe("streak (household, Reykjavik days)", () => {
+  test("pure rule", () => {
+    const t = "2026-12-30";
+    assert.deepEqual(streak([], t), { days: 0, longest: 0, loggedToday: false });
+    assert.deepEqual(streak(["2026-12-30", "2026-12-29", "2026-12-28"], t), { days: 3, longest: 3, loggedToday: true });
+    // Nothing yet today: the streak still counts up to yesterday.
+    assert.deepEqual(streak(["2026-12-29", "2026-12-28"], t), { days: 2, longest: 2, loggedToday: false });
+    // A gap yesterday ends it; longest remembers an older run (across a month end).
+    assert.deepEqual(streak(["2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02", "2026-12-28"], t), { days: 0, longest: 4, loggedToday: false });
+  });
+
+  test("in /api/state, from entries of at least a minute", async () => {
+    const add = (personId, minutes, start) => call("POST", "/api/entries", { personId, minutes, start });
+    await add(1, 5, "2026-12-28T23:30:00Z");
+    await add(2, 5, "2026-12-29T00:10:00Z");
+    await add(1, 0.5, "2026-12-30T08:00:00Z"); // under a minute: does not count
+    let s = (await call("GET", "/api/state")).body.stats.streak;
+    assert.deepEqual(s, { days: 2, longest: 2, loggedToday: false });
+    await call("POST", "/api/entries", { personId: 2, chore: "ryksuga" }); // today
+    s = (await call("GET", "/api/state")).body.stats.streak;
+    assert.deepEqual(s, { days: 3, longest: 3, loggedToday: true });
+  });
 });

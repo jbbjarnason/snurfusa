@@ -49,3 +49,25 @@ export function aggregate(entries, people, at) {
     weeks,
   };
 }
+
+/**
+ * Household streak (design §11): a day counts when anyone logged at least a
+ * minute. `days` = consecutive counted days ending today, or ending yesterday
+ * while nothing is logged yet today (so the streak does not drop every
+ * morning). `longest` = the longest run ever. dayKeys: "YYYY-MM-DD" in TIME_ZONE.
+ */
+export function streak(dayKeys, today) {
+  const set = new Set(dayKeys);
+  const loggedToday = set.has(today);
+  let days = 0;
+  for (let d = loggedToday ? today : addDays(today, -1); set.has(d); d = addDays(d, -1)) days++;
+  let longest = 0;
+  let run = 0;
+  let prev = null;
+  for (const d of [...set].sort()) {
+    run = prev && addDays(prev, 1) === d ? run + 1 : 1;
+    longest = Math.max(longest, run);
+    prev = d;
+  }
+  return { days, longest, loggedToday };
+}
