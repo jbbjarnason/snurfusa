@@ -5,6 +5,5 @@ pages_build_output_dir = "public"
 [[d1_databases]]
 binding = "DB"
 database_name = "snurfusa"
-# Replace with the id printed by: npx wrangler d1 create snurfusa --jurisdiction eu
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "5bc32b7d-77c0-4f6c-ad15-d6e3a3508d33"
 migrations_dir = "migrations"
