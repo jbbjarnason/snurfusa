@@ -266,4 +266,11 @@ describe("streak (household, Reykjavik days)", () => {
     s = (await call("GET", "/api/state")).body.stats.streak;
     assert.deepEqual(s, { days: 3, longest: 3, loggedToday: true });
   });
+  test("only looks back STREAK_DAYS (400 days)", async () => {
+    const day = (n) => new Date(clock.getTime() - n * 86400e3).toISOString();
+    // A 5-day run 401-405 days ago is outside the window; a 2-day run inside it counts.
+    for (const n of [401, 402, 403, 404, 405, 20, 21]) await store.addManual({ personId: 1, minutes: 5, start: day(n) });
+    const s = (await call("GET", "/api/state")).body.stats.streak;
+    assert.deepEqual(s, { days: 0, longest: 2, loggedToday: false });
+  });
 });

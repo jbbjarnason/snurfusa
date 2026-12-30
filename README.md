@@ -67,7 +67,7 @@ Entry: `{ id, personId, kind: "timer"|"bonus"|"manual", chore, choreName, note, 
 
 Stats: `{ today, people, thisWeek: {from, minutes: {1: n, 2: n}}, thisMonth: {month, minutes}, days: [{date, minutes}] (14, oldest first), weeks: [{week (Monday), minutes}] (12, oldest first), streak: {days, longest, loggedToday} }`.
 
-`streak` counts days in a row on which anyone logged at least one minute (Reykjavik days). `days` ends today, or yesterday when nothing is logged yet today (`loggedToday: false`); `longest` is the best run ever.
+`streak` counts days in a row on which anyone logged at least one minute (Reykjavik days). `days` ends today, or yesterday when nothing is logged yet today (`loggedToday: false`); `longest` is the best run within the last 400 days (the streak query only looks that far back, so polls stay cheap).
 
 ## Run locally
 

@@ -59,7 +59,8 @@ main { display: flex; flex-direction: column; gap: 11px; padding: 11px 16px 0; m
 .halves { display: grid; grid-template-columns: var(--w1) var(--w2); gap: 3px; border-radius: var(--r-board); overflow: hidden; transition: grid-template-columns 400ms ease-out; }
 .half { color: var(--on); padding: 12px 14px 10px; text-align: left; position: relative; display: block; min-width: 0; }
 .half > * { pointer-events: none; position: relative; }
-.half .sel { position: absolute; inset: 0; pointer-events: auto; }
+/* Tap name/score to pick "me"; the chip row below stays out of it. */
+.half .sel { position: absolute; inset: 0 0 58px 0; pointer-events: auto; }
 .half .chip { pointer-events: auto; }
 .half.p1 { background: linear-gradient(160deg, var(--p1), var(--p1-d)); }
 .half.p2 { background: linear-gradient(200deg, var(--p2), var(--p2-d)); text-align: right; }
@@ -126,12 +127,12 @@ h2 span + span { font: 600 12px var(--font); text-transform: none; letter-spacin
 .bonus button { position: relative; height: 100px; border-radius: var(--r-tile); background: var(--surface); border: 1px solid var(--line); box-shadow: 0 2px 0 var(--line); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; font-size: 12.5px; font-weight: 700; line-height: 1.15; text-align: center; padding: 4px; }
 .bonus .ico { width: 28px; height: 28px; color: var(--ring); }
 .bonus .p5 { position: absolute; top: 6px; right: 6px; font: 800 12px/1 var(--disp); background: var(--pc); color: #fff; border-radius: 999px; padding: 3px 6px; }
-.bonus .hit { border-color: var(--ring); box-shadow: 0 0 0 2px var(--ring); background: var(--tint); animation: press 200ms ease-out; }
+.bonus .hit { border-color: var(--ring); box-shadow: 0 0 0 2px var(--ring); background: var(--tint); animation: press 200ms ease-out; animation-delay: var(--pe, 0ms); }
 @keyframes press { 50% { transform: scale(0.96); } }
 .burst { position: absolute; inset: -14px; pointer-events: none; }
 .burst .ico { position: absolute; color: var(--spark); stroke: none; animation: fly 600ms ease-out both; }
 @keyframes fly { from { transform: translate(0, 0) scale(0.4); opacity: 1; } to { transform: translate(var(--dx), var(--dy)) scale(1); opacity: 0; } }
-.fly { position: absolute; left: 50%; top: -16px; transform: translateX(-50%); font: 800 20px/1 var(--disp); background: var(--spark); color: #17191c; border-radius: 999px; padding: 5px 10px; box-shadow: 0 3px 0 rgb(0 0 0 / 0.18); white-space: nowrap; animation: rise 900ms ease-out forwards; pointer-events: none; }
+.fly { position: absolute; left: 50%; top: -16px; transform: translateX(-50%); font: 800 20px/1 var(--disp); background: var(--spark); color: #17191c; border-radius: 999px; padding: 5px 10px; box-shadow: 0 3px 0 rgb(0 0 0 / 0.18); white-space: nowrap; animation: rise 900ms ease-out forwards; animation-delay: var(--pe, 0ms); pointer-events: none; }
 @keyframes rise { from { transform: translate(-50%, 0); opacity: 1; } 70% { opacity: 1; } to { transform: translate(-50%, -24px); opacity: 0; } }
 
 /* Saga */

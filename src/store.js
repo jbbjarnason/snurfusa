@@ -31,6 +31,9 @@ export function entryOut(r) {
 
 const sessionOut = (r) => ({ personId: r.person_id, startedAt: r.started_at });
 
+// Streaks (current and longest) are counted within this many days back.
+export const STREAK_DAYS = 400;
+
 export function createStore(db, { now = () => new Date() } = {}) {
   const one = async (sql, params) => (await db.all(sql, params))[0] ?? null;
   const iso = () => now().toISOString();
@@ -154,8 +157,11 @@ export function createStore(db, { now = () => new Date() } = {}) {
         db.all("SELECT * FROM entries WHERE start >= ? ORDER BY start", [statsWindowStart(at)]),
         this.listPeople(),
         // Distinct UTC hours with at least a minute logged: small, and enough
-        // to bucket into days in any whole-hour time zone.
-        db.all("SELECT DISTINCT substr(start, 1, 13) AS h FROM entries WHERE seconds >= 60", []),
+        // to bucket into days in any whole-hour time zone. Only the last
+        // STREAK_DAYS, so a poll doesn't scan the whole history.
+        db.all("SELECT DISTINCT substr(start, 1, 13) AS h FROM entries WHERE seconds >= 60 AND start >= ?", [
+          new Date(at.getTime() - STREAK_DAYS * 86400e3).toISOString(),
+        ]),
       ]);
       const out = aggregate(rows.map(entryOut), people, at);
       out.streak = streak(hours.map((r) => dayKey(`${r.h}:00:00Z`)), out.today);

@@ -180,7 +180,8 @@ async function write(fn) {
     console.warn(e);
     toast("Tókst ekki að vista.", { label: "Reyna aftur", action: () => write(fn) });
   } finally {
-    refresh(true);
+    // Await it so a guarded button stays disabled until the new state is drawn.
+    await refresh(true);
   }
 }
 
@@ -347,8 +348,8 @@ function board(period, { small = false } = {}) {
       else {
         const busy = S.busy.has(`clock:${r.id}`);
         r2 = run
-          ? el("button", { class: "chip stopc", disabled: busy, "aria-label": `Stoppa klukku: ${r.name}`, onclick: () => guarded(`clock:${r.id}`, () => stop(r.id)) }, el("span", { class: "num", "data-start": run.startedAt }, fmtTimer(now() - Date.parse(run.startedAt))))
-          : el("button", { class: "chip start", disabled: busy, "aria-label": `Byrja klukku: ${r.name}`, onclick: () => guarded(`clock:${r.id}`, () => start(r.id)) }, "Byrja");
+          ? el("button", { class: "chip stopc", disabled: busy, "aria-label": `Stoppa klukku: ${r.name}`, onclick: () => clockTap(r.id, true) }, el("span", { class: "num", "data-start": run.startedAt }, fmtTimer(now() - Date.parse(run.startedAt))))
+          : el("button", { class: "chip start", disabled: busy, "aria-label": `Byrja klukku: ${r.name}`, onclick: () => clockTap(r.id, false) }, "Byrja");
       }
       kids.push(el("div", { class: "r2" }, r2));
     }
@@ -403,7 +404,7 @@ function stage(id) {
   const run = runOf(id);
   const ms = run ? now() - Date.parse(run.startedAt) : 0;
   const busy = S.busy.has(`clock:${id}`);
-  const go = () => guarded(`clock:${id}`, () => (run ? stop(id) : start(id)));
+  const go = () => clockTap(id, !!run);
   return el(
     "section",
     { class: `stage ${pc(id)}` },
@@ -434,6 +435,8 @@ function twoLines(label) {
 }
 function bonusTile(c) {
   const popping = S.pop?.chore === c.id;
+  // Re-renders rebuild the tile: a negative delay resumes the pop instead of replaying it.
+  const pe = popping ? `-${Date.now() - S.pop.at}ms` : "0ms";
   const burst = [
     [-16, -14, 18],
     [16, -18, 14],
@@ -441,12 +444,12 @@ function bonusTile(c) {
     [-14, 16, 12],
   ].map(([dx, dy, size], i) => {
     const s = icon("i-spark");
-    s.setAttribute("style", `left:${50 + dx}%;top:${50 + dy}%;width:${size}px;height:${size}px;--dx:${dx}px;--dy:${dy}px;animation-delay:${i * 60}ms`);
+    s.setAttribute("style", `left:${50 + dx}%;top:${50 + dy}%;width:${size}px;height:${size}px;--dx:${dx}px;--dy:${dy}px;animation-delay:calc(${i * 60}ms + var(--pe))`);
     return s;
   });
   return el(
     "button",
-    { class: popping ? "hit" : null, disabled: S.busy.has(`bonus:${c.id}`), onclick: () => guarded(`bonus:${c.id}`, () => addBonus(c), 600) },
+    { class: popping ? "hit" : null, style: `--pe:${pe}`, disabled: S.busy.has(`bonus:${c.id}`), onclick: () => guarded(`bonus:${c.id}`, () => addBonus(c), 600) },
     icon(CHORE_ICON[c.id] || "i-spark"),
     el("span", {}, twoLines(c.name)),
     el("span", { class: "p5" }, `+${c.minutes}`),
@@ -456,8 +459,19 @@ function bonusTile(c) {
 }
 
 // ---------- actions ----------
+// A Stoppa this soon after our own Byrja is a double tap, not a stop.
+const CLOCK_MIN_MS = 800;
+const STOP_GRACE_MS = 2000;
+const startedHere = new Map(); // personId -> Date.now() of this phone's last Byrja
+const tooSoon = (id) => Date.now() - (startedHere.get(id) ?? 0) < STOP_GRACE_MS;
+const clockTap = (id, running) => {
+  if (running && tooSoon(id)) return;
+  guarded(`clock:${id}`, () => (running ? stop(id) : start(id)), CLOCK_MIN_MS);
+};
+
 const start = (id) =>
   write(async () => {
+    startedHere.set(id, Date.now());
     // Starting again makes an earlier "undo stop" for this clock meaningless.
     if (toastMeta?.stopOf === id) hideToast();
     const r = await api("POST", `sessions/${id}/start`);
@@ -489,7 +503,7 @@ function addBonus(c) {
   return write(async () => {
     const e = await api("POST", "entries", { personId: id, chore: c.id });
     clearTimeout(popTimer);
-    S.pop = { chore: c.id };
+    S.pop = { chore: c.id, at: Date.now() };
     popTimer = setTimeout(() => ((S.pop = null), render()), 900);
     toast(`+${c.minutes} mín · ${c.name} · ${person(id).name}`, {
       action: () => write(async () => (await api("DELETE", `entries/${e.id}`), toast("Afturkallað"))),
@@ -849,4 +863,18 @@ window.addEventListener("hashchange", () => {
 render();
 setInterval(tick, 1000);
 refresh(true).then(startPolling);
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
+if ("serviceWorker" in navigator) {
+  // An installed app can stay open for days: check for a new version on return,
+  // and reload once when it takes over. Not on first install (no controller yet),
+  // and at most once a minute in case something keeps swapping workers.
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    const last = Number(sessionStorage.getItem("snurfusa.swReload") || 0);
+    if (!hadController || Date.now() - last < 60e3) return;
+    sessionStorage.setItem("snurfusa.swReload", String(Date.now()));
+    location.reload();
+  });
+  navigator.serviceWorker.register("/sw.js").then((reg) => {
+    document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && reg.update().catch(() => {}));
+  });
+}
