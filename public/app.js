@@ -250,6 +250,9 @@ async function refresh(force = false) {
     const [s, entries] = await Promise.all([loadState(), tab() === "saga" ? loadEntries() : null]);
     failedPolls = 0;
     $banner.hidden = true;
+    // On the real site the server must know who this is; never fall back to the
+    // no-login mode there (it would let anyone act for both people).
+    if (!S.identity && !LOCAL) return showBlocked("Innskráning fannst ekki", "Snurfusa sá ekki hver er skráður inn. Lokaðu appinu og opnaðu aftur; ef það dugar ekki, skráðu þig út og inn aftur.");
     S.loaded = true;
     // Local dev (no Access): ask once on this device. Behind Access the login decides.
     if (!S.identity && (!S.me || !S.people.some((p) => p.id === S.me))) pickMe();
@@ -259,6 +262,11 @@ async function refresh(force = false) {
   } catch (e) {
     console.warn(e);
     if (e.status === 403 && e.message === "not_member") return showBlocked();
+    // The Access login token was rejected (expired or invalid): reload so Access can log in again.
+    if (e.status === 401) {
+      reloadForLogin();
+      return showBlocked("Innskráning rann út", "Endurhlaða síðuna til að skrá þig inn aftur.");
+    }
     $banner.hidden = false;
     if (++failedPolls >= 3 && navigator.onLine) reloadForLogin();
     if (!force) return;
@@ -301,14 +309,15 @@ function renderHeader(t) {
   $top.replaceChildren(el("img", { class: "mark", src: "/icon.svg", alt: "" }), el("b", {}, "Snurfusa"), streakChip || "");
 }
 // A login that isn't one of the two people: a friendly page, no data, no polling.
-function showBlocked() {
+const LOCAL = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+function showBlocked(title = "Þessi aðgangur er ekki skráður í Snurfusa", text = "Snurfusa er fyrir tvo, og báðir eru þegar skráðir. Ef þú átt að vera hér, biddu hinn að aftengja aðganginn sinn í Saga → Breyta nöfnum.") {
   S.blocked = true;
   clearInterval(poll);
   closeSheet();
   document.body.classList.add("blocked");
   $top.replaceChildren(el("img", { class: "mark", src: "/icon.svg", alt: "" }), el("b", {}, "Snurfusa"));
   $view.replaceChildren(
-    el("section", { class: "blocked-msg" }, el("h2", {}, "Þessi aðgangur er ekki skráður í Snurfusa"), el("p", {}, "Snurfusa er fyrir tvo, og báðir eru þegar skráðir. Ef þú átt að vera hér, biddu hinn að aftengja aðganginn sinn í Saga → Breyta nöfnum.")),
+    el("section", { class: "blocked-msg" }, el("h2", {}, title), el("p", {}, text), el("button", { class: "sec", onclick: () => location.reload() }, "Endurhlaða")),
   );
 }
 function setMe(id) {

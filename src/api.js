@@ -2,6 +2,7 @@
 // Uses only web-standard APIs, so the same code can run in a Cloudflare Worker.
 // Only /api/* reaches it on Pages; anything it does not know is a JSON 404.
 import { CHORES } from "./config.js";
+import { AccessError, accessEmail } from "./access.js";
 
 const MAX_BODY = 10_000;
 const MAX_MINUTES = 24 * 60;
@@ -103,27 +104,32 @@ function loginName(request, email) {
 }
 
 /**
- * Who is asking. Cloudflare Access (in front of every hostname of the app)
- * sets Cf-Access-Authenticated-User-Email; we trust it and don't verify the
- * JWT. A new email takes the first unlinked person; when both are linked,
- * any other email is not a member.
- * Returns { identity: false } without the header (local dev).
+ * Who is asking, from Cloudflare Access (src/access.js: the verified Access
+ * JWT, or Access's email header). A new email takes the first unlinked
+ * person; when both are linked, any other email is not a member.
+ * Returns { identity: false } when the request carries no Access data (local dev).
  */
-async function whoami(request, store) {
-  const email = (request.headers.get("cf-access-authenticated-user-email") || "").trim().toLowerCase();
+async function whoami(request, store, opts) {
+  let email;
+  try {
+    email = await accessEmail(request, opts);
+  } catch (e) {
+    if (e instanceof AccessError) throw new HttpError(401, "bad_token");
+    throw e;
+  }
   if (!email) return { identity: false, me: null };
   const me = (await store.personByEmail(email)) || (await store.claimPerson(email, loginName(request, email))) || (await store.personByEmail(email)); // last: a parallel first request linked it
   if (!me) throw new HttpError(403, "not_member");
   return { identity: true, me };
 }
 
-async function route(request, store, url) {
+async function route(request, store, url, opts) {
   const method = request.method;
   const p = url.pathname.replace(/\/+$/, "").split("/").slice(2); // drop "", "api"
 
   if (method === "GET" && p[0] === "healthz" && p.length === 1) return json(200, { ok: true });
 
-  const { identity, me } = await whoami(request, store);
+  const { identity, me } = await whoami(request, store, opts);
 
   // GET /api/state: everything the app shows, polled every few seconds (one request).
   if (method === "GET" && p[0] === "state" && p.length === 1) {
@@ -220,11 +226,12 @@ async function route(request, store, url) {
   return json(404, { error: "not found" });
 }
 
-export async function handle(request, store) {
+/** opts: { aud } (Access application AUD tag, checked when set), { fetchImpl } for tests. */
+export async function handle(request, store, opts = {}) {
   const url = new URL(request.url);
   if (url.pathname !== "/api" && !url.pathname.startsWith("/api/")) return json(404, { error: "not found" });
   try {
-    return await route(request, store, url);
+    return await route(request, store, url, opts);
   } catch (e) {
     if (e instanceof HttpError) return json(e.status, { error: e.message });
     console.error(e);

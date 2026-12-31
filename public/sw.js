@@ -1,5 +1,5 @@
 // App shell only: network first, cached copy when offline. /api is never cached.
-const CACHE = "snurfusa-v2";
+const CACHE = "snurfusa-v3";
 const SHELL = ["/", "/index.html", "/style.css", "/app.js", "/manifest.webmanifest", "/icon.svg", "/icon-32.png", "/icon-180.png", "/icon-192.png", "/icon-512.png"];
 
 self.addEventListener("install", (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())));

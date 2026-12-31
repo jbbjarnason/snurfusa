@@ -8,4 +8,5 @@ const d1 = (DB) => ({
   batch: async (statements) => (await DB.batch(statements.map(([sql, params = []]) => DB.prepare(sql).bind(...params)))).map((r) => r.results),
 });
 
-export const onRequest = async ({ request, env }) => handle(request, createStore(d1(env.DB)));
+// ACCESS_AUD (optional env var): the Access application's AUD tag; checked when set.
+export const onRequest = async ({ request, env }) => handle(request, createStore(d1(env.DB)), { aud: env.ACCESS_AUD || undefined });

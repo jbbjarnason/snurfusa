@@ -40,10 +40,16 @@ session then shows the Cloudflare login).
 ## Who is who (Cloudflare Access login)
 
 The app has no login of its own. Cloudflare Access sits in front of **both**
-hostnames (snurfusa.vikan.app and snurfusa.pages.dev) and adds
-`Cf-Access-Authenticated-User-Email` to every request; the API trusts that
-header and does not verify the Access JWT (`Cf-Access-Jwt-Assertion`). So the
-app must never be reachable without Access in front.
+hostnames (snurfusa.vikan.app and snurfusa.pages.dev). Pages Functions don't
+get Access's `Cf-Access-Authenticated-User-Email` header, so the API reads the
+signed Access JWT (`Cf-Access-Jwt-Assertion` header, else the
+`CF_Authorization` cookie) and verifies it (`src/access.js`, WebCrypto RS256)
+against the team keys at
+`https://square-breeze-cb87.cloudflareaccess.com/cdn-cgi/access/certs`
+(cached per isolate): signature, `exp`, `iss`, and `aud` when the optional
+env var `ACCESS_AUD` (the Access application's AUD tag) is set. A token that
+fails is `401 {"error":"bad_token"}` (the page reloads so Access can log in
+again). If the email header is present it is used as is.
 
 - The first login the app hasn't seen takes person 1, the second person 2
   (lowest unlinked id; one atomic UPDATE). The person is named from the
@@ -62,15 +68,17 @@ app must never be reachable without Access in front.
   login takes that person.
 - Emails are stored in `people.email` and never sent to the page (only `linked`).
 
-Without the header (local `wrangler pages dev`, tests) there is no identity:
-everything is allowed and each device picks "me" once (stored in localStorage).
+With no Access header and no token at all (local `wrangler pages dev`, tests)
+there is no identity: everything is allowed and each device picks "me" once
+(stored in localStorage). The page only accepts that mode on localhost; on any
+other host `identity: false` shows an error instead.
 
 All input is validated server-side; the UI renders names and notes as text only.
 
 ## API
 
 JSON in and out. Times are ISO-8601 UTC strings. Errors: `{ "error": "..." }`
-with 400 (validation), 403 (`not_member`, `not_yours`; only behind Access), 404 (unknown person/entry/path, including `/api` itself), 409 (stop when not running), 413.
+with 400 (validation), 401 (`bad_token`), 403 (`not_member`, `not_yours`; only behind Access), 404 (unknown person/entry/path, including `/api` itself), 409 (stop when not running), 413.
 
 | Method & path | Body | Returns |
 |---|---|---|

@@ -244,3 +244,4 @@ th:first-child, td:first-child { text-align: left; }
 .f.link .ask { flex-basis: 100%; text-align: left; }
 .f.link .two { flex-basis: 100%; }
 .sec.sm { height: 40px; padding: 0 14px; font-size: 14px; }
+.blocked-msg .sec { margin-top: 20px; padding: 0 24px; }
